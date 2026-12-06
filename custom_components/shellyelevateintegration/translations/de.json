@@ -303,7 +303,9 @@
               "single": "Einfacher Druck",
               "double": "Doppelter Druck",
               "triple": "Dreifacher Druck",
-              "long": "Langer Druck"
+              "long": "Langer Druck",
+              "hold": "Gehalten",
+              "hold_release": "Nach dem Halten losgelassen"
             }
           }
         }

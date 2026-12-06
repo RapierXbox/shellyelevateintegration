@@ -303,7 +303,9 @@
               "single": "Single press",
               "double": "Double press",
               "triple": "Triple press",
-              "long": "Long press"
+              "long": "Long press",
+              "hold": "Held",
+              "hold_release": "Released after hold"
             }
           }
         }

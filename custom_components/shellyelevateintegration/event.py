@@ -29,6 +29,8 @@ def _swipe_type(direction: str, fingers: int) -> str:
 SWIPE_SETTING = "publishSwipeEvents"
 
 PRESS_TYPES = ["single", "double", "triple", "long"]
+# Only the touch buttons repeat while held (setting buttonHoldRepeat on the display).
+HOLD_TYPES = ["hold", "hold_release"]
 SPEAKER_TYPES = ["identified", "unknown"]
 SWIPE_TYPES = [
     _swipe_type(direction, fingers) for fingers in (1, 2, 3, 4, 5) for direction in ("up", "down", "left", "right")
@@ -93,7 +95,6 @@ class ShellyElevateIntegrationButtonEvent(_ShellyElevateIntegrationEvent):
     """A physical button (XL), a wired input in button mode or the power button."""
 
     _attr_device_class = EventDeviceClass.BUTTON
-    _attr_event_types = PRESS_TYPES
 
     def __init__(self, device: ShellyElevateIntegrationDevice, kind: str, index: int | None, count: int = 0) -> None:
         """Initialize."""
@@ -112,6 +113,7 @@ class ShellyElevateIntegrationButtonEvent(_ShellyElevateIntegrationEvent):
         super().__init__(device, desc)
         self._kind = kind
         self._index = index
+        self._attr_event_types = PRESS_TYPES + HOLD_TYPES if kind == "button" else PRESS_TYPES
 
     def _match(self, message: dict[str, Any]) -> str | None:
         if message.get("event") != self._kind:
@@ -119,7 +121,7 @@ class ShellyElevateIntegrationButtonEvent(_ShellyElevateIntegrationEvent):
         if self._index is not None and message.get("index", 0) != self._index:
             return None
         press = message.get("press", "single")
-        return press if press in PRESS_TYPES else None
+        return press if press in self._attr_event_types else None
 
 
 class ShellyElevateIntegrationSpeakerEvent(_ShellyElevateIntegrationEvent):

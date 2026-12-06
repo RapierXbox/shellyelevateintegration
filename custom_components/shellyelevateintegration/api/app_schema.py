@@ -91,6 +91,14 @@ APP_RULES: list[dict[str, Any]] = [
         )
         for i in range(4)
     ],
+    _r("buttonHoldRepeat", "bool", False, requires=[_cap("buttons", 1)]),
+    _r(
+        "buttonHoldRepeatInterval",
+        "int",
+        500,
+        visible_if=[_eq("buttonHoldRepeat", True)],
+        requires=[_cap("buttons", 1)],
+    ),
     _r("swInputMode0", "enum", 1, requires=[_cap("inputs", 1)]),
     _r(
         "swInputRelayMap0",
