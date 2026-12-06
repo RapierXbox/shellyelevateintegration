@@ -85,6 +85,20 @@ async def test_xl_buttons(hass: HomeAssistant, display: FakeDisplay, mock_config
     assert hass.states.get(button_3).attributes[ATTR_EVENT_TYPE] == "long"
     assert hass.states.get(power).attributes[ATTR_EVENT_TYPE] == "single"
 
+    # hold repeat: the touch buttons send hold while held and one hold_release
+    assert "hold" in hass.states.get(button_3).attributes["event_types"]
+    assert "hold" not in hass.states.get(power).attributes["event_types"]
+    display.client.push({"type": "event", "event": "button", "index": 2, "press": "hold"})
+    await hass.async_block_till_done()
+    assert hass.states.get(button_3).attributes[ATTR_EVENT_TYPE] == "hold"
+    display.client.push({"type": "event", "event": "button", "index": 2, "press": "hold_release"})
+    await hass.async_block_till_done()
+    assert hass.states.get(button_3).attributes[ATTR_EVENT_TYPE] == "hold_release"
+    # the power button never holds so a stray hold is ignored there
+    display.client.push({"type": "event", "event": "power_button", "press": "hold"})
+    await hass.async_block_till_done()
+    assert hass.states.get(power).attributes[ATTR_EVENT_TYPE] == "single"
+
 
 async def test_legacy_has_no_events(hass: HomeAssistant, init_legacy: MockConfigEntry) -> None:
     """The legacy app only publishes events over MQTT."""
