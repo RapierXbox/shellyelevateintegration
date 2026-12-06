@@ -3,6 +3,7 @@ import { mdiContentCopy, mdiDownload } from "@mdi/js";
 import {
   type DeviceSummary,
   ElevateApi,
+  type FirmwareOptions,
   type RevertCheckResult,
   type RevertDoneEvent,
   type RevertEvent,
@@ -43,6 +44,17 @@ import "./install-log";
 const STEP_LABELS: Record<string, string> = {
   adb_connect: "Connect over ADB",
   check: "Check the display",
+  owner_route_check: "Check the firmware update route",
+  owner_firmware: "Download the Shelly firmware",
+  owner_push: "Copy the files to the display",
+  owner_stock_running: "Start the stock Shelly app",
+  owner_arm: "Start the watcher",
+  owner_swap: "Run the firmware update check",
+  owner_root_install: "Give the device owner role back",
+  owner_restore_owner: "Put the stock owner files back",
+  owner_reboot: "Restart the display",
+  owner_wait_boot: "Wait for the display to start",
+  adb_root: "Restart ADB as root",
   mqtt_cleanup: "Remove the MQTT discovery entries",
   stop_app: "Stop Shelly Elevate",
   enable_stock: "Enable the stock Shelly app",
@@ -73,7 +85,32 @@ const STEP_LABELS: Record<string, string> = {
 const STEP_ORDER = Object.keys(STEP_LABELS);
 
 /** Steps whose failure stops the revert; the others are reported and the revert goes on. */
-const FATAL = new Set(["adb_connect", "check", "remove_entry"]);
+const FATAL = new Set([
+  "adb_connect",
+  "check",
+  "remove_entry",
+  "owner_route_check",
+  "owner_firmware",
+  "owner_push",
+  "owner_stock_running",
+  "owner_arm",
+  "owner_swap",
+  "owner_root_install",
+  "owner_wait_boot",
+]);
+
+/** Steps of giving the device owner role back (system install on newer models). */
+const OWNER_STEPS = [
+  "owner_route_check",
+  "owner_firmware",
+  "owner_push",
+  "owner_stock_running",
+  "owner_arm",
+  "owner_swap",
+  "owner_root_install",
+  "owner_reboot",
+  "owner_wait_boot",
+];
 
 const WARNINGS: Record<string, { title: string; text: string; type?: "warning" | "info" }> = {
   wifi_by_app: {
@@ -91,6 +128,10 @@ const WARNINGS: Record<string, { title: string; text: string; type?: "warning" |
   stock_missing: {
     title: "The stock Shelly app is not installed",
     text: "After the revert, the display has no home app.",
+  },
+  device_owner: {
+    title: "Shelly Elevate is the device owner",
+    text: "Android does not uninstall the device owner, so the role goes back to the stock Shelly app first. That runs the same firmware update route as the installation: Home Assistant downloads the chosen Shelly firmware, the display restarts once, and it must not be unplugged meanwhile.",
   },
   no_baseline: {
     title: "Screen settings stay as they are",
@@ -112,6 +153,14 @@ const OPTION_LABELS: Record<string, [string, string?]> = {
     "The home app from the community guide. It is removed once the stock Shelly app is the home app again.",
   ],
   reboot: ["Restart the display", "Restarts the display at the end."],
+  firmware_version: [
+    "Firmware for giving the role back",
+    "The signed Shelly firmware the firmware update route rides on. Latest comes from Shelly; a pinned version from the Shelly Elevate archive keeps the display on its own firmware (a version older than the display is always refused).",
+  ],
+  allow_firmware_update: [
+    "Allow a Shelly firmware update",
+    "Needed when the display runs an older Shelly firmware than the chosen one. If the update check wins over Home Assistant, the display updates to that firmware.",
+  ],
   disable_adb: [
     "Turn off ADB over Wi‑Fi",
     "Turns off ADB debugging and ADB over Wi‑Fi as the very last step. Home Assistant can then no longer reach the display over ADB.",
@@ -130,7 +179,12 @@ const DEFAULT_OPTIONS: RevertOptions = {
   disable_adb: false,
   remove_wiki_launcher: true,
   accept_wifi_loss: false,
+  allow_firmware_update: false,
+  firmware_version: null,
 };
+
+/** The /system copy can be removed: su, or adb root on the older models. */
+const canRemoveSystemCopy = (result: RevertCheckResult): boolean => result.platform.root || !!result.check.debuggable;
 
 type Stage = "host" | "checking" | "confirm" | "running" | "done" | "error";
 
@@ -138,7 +192,10 @@ type Stage = "host" | "checking" | "confirm" | "running" | "done" | "error";
 const expectedSteps = (result: RevertCheckResult, opts: RevertOptions): string[] => {
   const c = result.check;
   const root = result.platform.root;
-  const ids = ["adb_connect", "check", "stop_app"];
+  const ids = ["adb_connect", "check"];
+  if (c.device_owner || c.active_admin) ids.push(...OWNER_STEPS);
+  if ((c.priv_app || c.init_rc) && !root && c.debuggable) ids.push("adb_root");
+  ids.push("stop_app");
   if (c.stock_installed) {
     ids.push("enable_stock", "stock_overlay");
     if (c.stock_home) ids.push("stock_home");
@@ -146,7 +203,7 @@ const expectedSteps = (result: RevertCheckResult, opts: RevertOptions): string[]
   ids.push("doze_whitelist", "app_ops");
   if (c.app_installed) ids.push("uninstall");
   if (c.priv_app || c.init_rc) {
-    if (root) ids.push("remove_system_copy");
+    if (canRemoveSystemCopy(result)) ids.push("remove_system_copy");
     else if (c.priv_app) ids.push("hide_system_copy");
   }
   if (c.legacy_v1) ids.push("uninstall_v1");
@@ -169,10 +226,11 @@ const plannedChanges = (result: RevertCheckResult, opts: RevertOptions): string[
   const c = result.check;
   const root = result.platform.root;
   const out: string[] = [];
+  if (c.device_owner || c.active_admin) out.push("Give the device owner role back to the stock Shelly app and restart the display");
   if (c.app_installed) out.push("Uninstall Shelly Elevate");
   if (c.priv_app || c.init_rc) {
     out.push(
-      root || !c.priv_app
+      canRemoveSystemCopy(result) || !c.priv_app
         ? "Remove the copy of Shelly Elevate in /system"
         : "Hide the copy of Shelly Elevate in /system and delete its data",
     );
@@ -236,6 +294,7 @@ export class SeRevertDialog extends LitElement {
     _stepsOpen: { state: true },
     _logOpen: { state: true },
     _hasProgressBar: { state: true },
+    _firmware: { state: true },
   };
 
   declare api: ElevateApi;
@@ -254,6 +313,8 @@ export class SeRevertDialog extends LitElement {
   declare _stepsOpen: boolean;
   declare _logOpen: boolean;
   declare _hasProgressBar: boolean;
+  /** firmware the owner restore can use and null until loaded */
+  declare _firmware: FirmwareOptions | null;
 
   private _unsub: UnsubscribeFunc | null = null;
   private _cancelled = false;
@@ -277,6 +338,7 @@ export class SeRevertDialog extends LitElement {
     this._stepsOpen = false;
     this._logOpen = false;
     this._hasProgressBar = isDefined("ha-progress-bar");
+    this._firmware = null;
   }
 
   /** Open the dialog: check `target.host` right away, or ask for the address first. */
@@ -288,6 +350,7 @@ export class SeRevertDialog extends LitElement {
     this._check = null;
     this._checkError = "";
     this._opts = { ...DEFAULT_OPTIONS };
+    this._firmware = null;
     this._open = true;
     if (target.host) this._runCheck();
     else this._stage = "host";
@@ -341,11 +404,28 @@ export class SeRevertDialog extends LitElement {
       this._check = result;
       this._opts = { ...DEFAULT_OPTIONS, remove_entry: !!result.entry_id };
       this._stage = "confirm";
+      if (result.check.device_owner || result.check.active_admin) await this._loadFirmware(seq, result);
     } catch (err) {
       if (seq !== this._checkSeq) return;
       this._checkError = errorMessage(err);
       this._stage = "confirm";
     }
+  }
+
+  /** the firmware dropdown of the owner restore defaults to the version of the display when archived */
+  private async _loadFirmware(seq: number, result: RevertCheckResult): Promise<void> {
+    let firmware: FirmwareOptions;
+    try {
+      firmware = await this.api.firmwareOptions();
+    } catch {
+      // without the list the backend still picks that default itself
+      firmware = { latest: null, default: "latest", versions: [] };
+    }
+    if (seq !== this._checkSeq) return;
+    this._firmware = firmware;
+    const stock = result.check.stock_version?.split("-")[0];
+    const version = stock && firmware.versions.includes(stock) ? stock : firmware.default;
+    this._opts = { ...this._opts, firmware_version: version };
   }
 
   // ------------------------------------------------------------------ run
@@ -383,7 +463,13 @@ export class SeRevertDialog extends LitElement {
     }
   }
 
+  /** The owner restore runs as root on the display: a cancel would only hide that. */
+  private get _rootRunning(): boolean {
+    return this._steps.some((s) => (s.id === "owner_swap" || s.id === "owner_root_install") && s.status === "running");
+  }
+
   private async _askCancel(): Promise<void> {
+    if (this._rootRunning) return;
     const ok = await confirmDialog(this, {
       title: "Stop reverting?",
       text: "The running step is stopped. The display may be left partly reverted; you can run the revert again.",
@@ -550,6 +636,23 @@ export class SeRevertDialog extends LitElement {
     if (check.check.wiki_launcher && check.check.stock_installed) {
       schema.push({ name: "remove_wiki_launcher", selector: { boolean: {} } });
     }
+    if ((check.check.device_owner || check.check.active_admin) && this._firmware) {
+      const latest = this._firmware.latest ? ` (${this._firmware.latest})` : "";
+      schema.push({
+        name: "firmware_version",
+        required: true,
+        selector: {
+          select: {
+            mode: "dropdown",
+            options: [
+              { value: "latest", label: `Latest from Shelly${latest}` },
+              ...this._firmware.versions.map((v) => ({ value: v, label: v })),
+            ],
+          },
+        },
+      });
+    }
+    if (check.check.device_owner || check.check.active_admin) schema.push({ name: "allow_firmware_update", selector: { boolean: {} } });
     schema.push({ name: "reboot", selector: { boolean: {} }, disabled: this._opts.disable_adb });
     schema.push({ name: "disable_adb", selector: { boolean: {} } });
     return schema;
@@ -601,6 +704,8 @@ export class SeRevertDialog extends LitElement {
             ...this._opts,
             remove_entry: !!v.remove_entry,
             remove_wiki_launcher: !!v.remove_wiki_launcher,
+            allow_firmware_update: !!v.allow_firmware_update,
+            firmware_version: v.firmware_version ?? this._opts.firmware_version,
             disable_adb: !!v.disable_adb,
             // keep the choice for when ADB stays on
             reboot: v.disable_adb ? this._opts.reboot : !!v.reboot,
@@ -766,7 +871,12 @@ export class SeRevertDialog extends LitElement {
           <ha-button slot="primaryAction" variant="danger" ?disabled=${blocked} @click=${this._start}>Revert to stock</ha-button>`;
       }
       case "running":
-        return html`<ha-button slot="secondaryAction" appearance="plain" variant="danger" @click=${this._askCancel}
+        return html`<ha-button
+          slot="secondaryAction"
+          appearance="plain"
+          variant="danger"
+          ?disabled=${this._rootRunning}
+          @click=${this._askCancel}
           >Cancel</ha-button
         >`;
       case "done":

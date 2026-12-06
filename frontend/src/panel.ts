@@ -21,11 +21,21 @@ import { type DeviceSummary, ElevateApi, errorMessage, isLoaded } from "./api";
 import { CORE_ELEMENTS, type HomeAssistant, type PanelInfo, type Route, loadHaElements, navigate, onDialogClosed } from "./ha";
 import type { PageContext, PageNavigation } from "./page";
 import { dialogStyles, sharedStyles } from "./styles";
-import { type ConfirmDetail, type RevertTarget, type TabId, confirmDialog, define, plural, setEventRoot } from "./ui";
+import {
+  type ConfirmDetail,
+  type RevertTarget,
+  type TabId,
+  type UpgradeTarget,
+  confirmDialog,
+  define,
+  plural,
+  setEventRoot,
+} from "./ui";
 import type { SeRevertDialog } from "./components/revert-dialog";
 import "./components/revert-dialog";
 import "./tabs/displays";
 import "./tabs/install";
+import type { SeInstallTab } from "./tabs/install";
 import "./tabs/settings";
 import "./tabs/speakers";
 import "./tabs/profiles";
@@ -105,6 +115,10 @@ class ShellyElevatePanel extends LitElement {
     this.addEventListener("se-revert", (ev) => {
       ev.stopPropagation();
       this._openRevert(ev.detail);
+    });
+    this.addEventListener("se-upgrade", (ev) => {
+      ev.stopPropagation();
+      this._openUpgrade(ev.detail);
     });
     this.addEventListener("se-confirm", (ev) => {
       ev.preventDefault();
@@ -218,6 +232,14 @@ class ShellyElevatePanel extends LitElement {
     this._revertUsed = true;
     await this.updateComplete;
     this.renderRoot.querySelector<SeRevertDialog>("sep-revert-dialog")?.show(target);
+  }
+
+  private async _openUpgrade(target: UpgradeTarget): Promise<void> {
+    if (this._tab !== "install" && !(await this._confirmLeave())) return;
+    this._installVisited = true;
+    this._setTab("install");
+    await this.updateComplete;
+    this.renderRoot.querySelector<SeInstallTab>("sep-install-tab")?.startUpgrade(target);
   }
 
   private _setTab(tab: TabId): void {

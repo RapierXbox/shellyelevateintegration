@@ -87,6 +87,14 @@ class AdbDevice(Protocol):
     ) -> None:
         """Reboot the device."""
 
+    async def root(
+        self,
+        transport_timeout_s: float | None = None,
+        read_timeout_s: float = ...,
+        timeout_s: float | None = None,
+    ) -> str | None:
+        """Restart adbd as root (the connection drops)."""
+
     async def push(
         self,
         local_path: str | IO[bytes],

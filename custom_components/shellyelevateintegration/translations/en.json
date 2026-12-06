@@ -691,6 +691,78 @@
     },
     "wake_word_download_failed": {
       "message": "Could not download the wake word {model}: {error}"
+    },
+    "system_install_unavailable": {
+      "message": "This display takes no system install: it neither allows adb root nor has the stock firmware update route (the stock Shelly app must be installed and enabled)."
+    },
+    "adb_root_failed": {
+      "message": "adb root did not work on this display. Reboot the display and try again."
+    },
+    "system_not_writable": {
+      "message": "/system could not be written even as root, so the app was not copied there."
+    },
+    "system_install_missing": {
+      "message": "The app is not installed after the reboot. Check the log of the display."
+    },
+    "firmware_download_failed": {
+      "message": "Could not download the Shelly firmware: {error}"
+    },
+    "firmware_newer": {
+      "message": "The display runs Shelly firmware {installed} and this run uses {official}. If the install loses the race the display updates to {official}. Update the display in the Shelly settings first, pick the version the display runs, or allow the firmware update."
+    },
+    "firmware_older": {
+      "message": "The display runs Shelly firmware {installed}, newer than the {official} this run uses. A lost race would downgrade it, so this is not done. Pick the version the display runs or a newer one."
+    },
+    "firmware_unknown": {
+      "message": "Could not compare the display's Shelly firmware ({installed}) with Shelly's current one ({official})."
+    },
+    "stock_update_busy": {
+      "message": "A Shelly update check is still running on the display. Wait ten minutes and try again; reboot the display only if this persists."
+    },
+    "stock_not_running": {
+      "message": "The stock Shelly app is not running, so nothing would check the firmware. Nothing was started. Reboot the display and try again right after it has started."
+    },
+    "watcher_failed": {
+      "message": "The watcher did not start on the display. Nothing was started."
+    },
+    "swap_missed": {
+      "message": "The stock app did not check the firmware in time. Both files were removed, nothing was installed. The stock update check still waits, so the next system install is refused until the display has restarted: reboot the display and try again right after it has started."
+    },
+    "swap_verified_not_swapped": {
+      "message": "The firmware was checked but not swapped. The stock updater may be installing the official firmware now: do not unplug or reboot the display for ten minutes."
+    },
+    "swap_unknown": {
+      "message": "Lost the display during the firmware check, so it is unknown whether the update still runs. Do not unplug or reboot the display for ten minutes; if it updates, let it finish."
+    },
+    "payload_unconfirmed": {
+      "message": "The swap happened but the install was not confirmed. The stock updater may be installing the official firmware now: do not unplug or reboot the display for ten minutes."
+    },
+    "stock_refused": {
+      "message": "The stock updater refused the firmware zip, so nothing was installed. Reboot the display and try again."
+    },
+    "payload_timeout": {
+      "message": "The install as root did not finish in time. The display was not rebooted; check /data/local/tmp/se_payload.log on it."
+    },
+    "payload_install_failed": {
+      "message": "Installing the app as root failed, the display was not rebooted: {log}"
+    },
+    "boot_timeout": {
+      "message": "The display did not come back on ADB after the reboot. Give it a few more minutes."
+    },
+    "owner_restore_failed": {
+      "message": "Shelly Elevate is still the device owner after the restore, so it cannot be uninstalled."
+    },
+    "payload_running": {
+      "message": "Lost the display while the install runs as root on it. Do not unplug or reboot the display for ten minutes, then run the installation again."
+    },
+    "system_install_running": {
+      "message": "A system install of this display is already running in Home Assistant. Wait until it has finished."
+    },
+    "firmware_unavailable": {
+      "message": "The chosen firmware version {version} is not in the archive. Pick another version or the latest from Shelly."
+    },
+    "upgrade_version_unknown": {
+      "message": "The installed Shelly Elevate version {version} is not a published release, so the system install cannot install it again. Update the app to a release first."
     }
   },
   "services": {
@@ -953,6 +1025,14 @@
         "accept_wifi_loss": {
           "name": "Accept losing Wi-Fi",
           "description": "Revert even if the display's Wi-Fi network was set up in ShellyElevate: uninstalling it removes that network."
+        },
+        "allow_firmware_update": {
+          "name": "Allow a Shelly firmware update",
+          "description": "Device owner displays only: giving the role back may update the Shelly firmware when the display runs an older version than the one used."
+        },
+        "firmware_version": {
+          "name": "Firmware version",
+          "description": "Device owner displays only: the signed Shelly firmware that gives the role back, an archived version or \"latest\" for Shelly's current one. Empty keeps the version the display runs when the archive has it."
         }
       }
     }

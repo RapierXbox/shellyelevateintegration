@@ -348,6 +348,37 @@ async def test_provision(hass: HomeAssistant, init_integration: MockConfigEntry,
         ]
 
 
+async def test_upgrade(hass: HomeAssistant, init_integration: MockConfigEntry, ws) -> None:
+    """Check and run the move of an installed display to the system install."""
+    check = {"host": HOST, "route": {"method": "gen2"}}
+    with patch(f"{WS}.async_upgrade_check", AsyncMock(return_value=check)):
+        assert (await ws("installer/upgrade_check", entry_id=init_integration.entry_id))["result"] == check
+
+    async def upgrade(hass: HomeAssistant, options: Any, progress: Any) -> dict[str, Any]:
+        assert options.entry_id == init_integration.entry_id
+        assert options.device_owner is False
+        assert options.allow_firmware_update is True
+        progress("swap", {"status": "done"})
+        return {"entry_id": options.entry_id}
+
+    with patch(f"{WS}.async_upgrade", upgrade):
+        events = await _subscribe(
+            ws,
+            "installer/upgrade",
+            2,
+            entry_id=init_integration.entry_id,
+            device_owner=False,
+            allow_firmware_update=True,
+        )
+    assert events == [
+        {"type": "step", "step": "swap", "status": "done"},
+        {"type": "done", "entry_id": init_integration.entry_id},
+    ]
+    with patch(f"{WS}.async_upgrade", AsyncMock(side_effect=RuntimeError("no route"))):
+        assert await _subscribe(ws, "installer/upgrade", 1, entry_id="x") == [{"type": "error", "error": "no route"}]
+    await asyncio.sleep(0)
+
+
 async def test_revert(hass: HomeAssistant, init_integration: MockConfigEntry, ws) -> None:
     """Check and run a revert."""
     with patch(f"{WS}.async_revert_check", AsyncMock(return_value={"warnings": []})):

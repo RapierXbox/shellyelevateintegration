@@ -14,6 +14,8 @@ from pytest_homeassistant_custom_component.common import MockConfigEntry
 from custom_components.shellyelevateintegration.adb.baseline import async_get_baseline_store
 from custom_components.shellyelevateintegration.adb.manager import AdbError
 from custom_components.shellyelevateintegration.adb.steps import Platform, parse_revert_check
+from custom_components.shellyelevateintegration.adb.system import parse_route
+from custom_components.shellyelevateintegration.adb.system_install import FirmwareInfo
 from custom_components.shellyelevateintegration.api import ShellyElevateIntegrationCommandError
 from custom_components.shellyelevateintegration.const import DOMAIN
 from custom_components.shellyelevateintegration.revert import (
@@ -28,6 +30,10 @@ from .conftest import entry_data
 from .const import HOST
 
 REVERT = "custom_components.shellyelevateintegration.revert"
+SYSTEM_INSTALL = "custom_components.shellyelevateintegration.adb.system_install"
+OWNER_ROUTE = parse_route(
+    "sdk=30\ngen2_script=/system/bin/check_stargate_update.sh\nstock=package:/x\nstock_version=2.8.2-abc\nowner=1\n"
+)
 INSTALLED = parse_revert_check(
     "app=package:/data/app/x\nstock=package:/system/app/Stargate.apk\nstock_disabled=1\n"
     "stock_state=enabled=2\npriv_app=/system/priv-app/ShellyElevateV2\nwifi_by_app=1\n"
@@ -47,6 +53,13 @@ def adb() -> Generator[MagicMock]:
     manager.async_disable_adb = AsyncMock()
     with patch(f"{REVERT}.async_create_adb_manager", AsyncMock(return_value=manager)):
         yield manager
+
+
+@pytest.fixture(autouse=True)
+def no_archive() -> Generator[None]:
+    """The firmware archive has no version of the display (no network in tests)."""
+    with patch(f"{SYSTEM_INSTALL}.async_archive_index", AsyncMock(return_value=[])):
+        yield
 
 
 def _recorder() -> tuple[list[tuple[str, dict[str, Any]]], Any]:
@@ -155,3 +168,107 @@ async def test_entry_for_host(hass: HomeAssistant) -> None:
         MockConfigEntry(domain=DOMAIN, unique_id=unique_id, data=entry_data()).add_to_hass(hass)
     assert entry_for_host(hass, HOST) is None
     assert entry_for_host(hass, "10.9.9.9") is None
+
+
+async def test_revert_device_owner(hass: HomeAssistant, adb: MagicMock) -> None:
+    """The device owner role goes back to the stock app before anything is uninstalled."""
+    owner = parse_revert_check("app=package:/data/app/x\nstock=package:/system/app/Stargate.apk\nowner=1\n")
+    adb.async_revert_check.side_effect = [(UNROOTED, owner), (UNROOTED, CLEAN)]
+    installer = MagicMock()
+    installer.async_route = AsyncMock(return_value=OWNER_ROUTE)
+    firmware = MagicMock(path="/nonexistent/fw.zip")
+    installer.async_prepare_restore = AsyncMock(return_value=firmware)
+    installer.async_restore_owner = AsyncMock()
+    with patch(f"{REVERT}.SystemInstaller", return_value=installer):
+        result = await async_revert(hass, RevertOptions(host="10.0.0.9", allow_firmware_update=True), lambda *_: None)
+    # the archive does not have the display's version: Shelly's current one
+    installer.async_prepare_restore.assert_awaited_once_with(
+        OWNER_ROUTE, allow_firmware_update=True, firmware_version="latest"
+    )
+    installer.async_restore_owner.assert_awaited_once_with(OWNER_ROUTE, allow_firmware_update=True, firmware=firmware)
+    assert "device_owner" in result["warnings"]
+
+    # a firmware that does not fit stops the revert before anything changed
+    installer.async_prepare_restore.side_effect = AdbError("firmware_newer")
+    installer.async_restore_owner.reset_mock()
+    adb.async_revert_check.side_effect = [(UNROOTED, owner)]
+    adb.async_run_steps.reset_mock()
+    with patch(f"{REVERT}.SystemInstaller", return_value=installer), pytest.raises(AdbError):
+        await async_revert(hass, RevertOptions(host="10.0.0.9"), lambda *_: None)
+    installer.async_restore_owner.assert_not_awaited()
+    adb.async_run_steps.assert_not_awaited()
+    installer.async_prepare_restore.side_effect = None
+
+    installer.async_restore_owner.side_effect = AdbError("lost")
+    adb.async_revert_check.side_effect = [(UNROOTED, owner)]
+    adb.async_run_steps.reset_mock()
+    with patch(f"{REVERT}.SystemInstaller", return_value=installer), pytest.raises(AdbError):
+        await async_revert(hass, RevertOptions(host="10.0.0.9"), lambda *_: None)
+    adb.async_run_steps.assert_not_awaited()
+
+
+async def test_revert_active_admin_only(hass: HomeAssistant, adb: MagicMock) -> None:
+    """An app left as active admin without the owner role still goes through the owner restore."""
+    admin = parse_revert_check("app=package:/data/app/x\nstock=package:/system/app/Stargate.apk\nadmin=1\n")
+    adb.async_revert_check.side_effect = [(UNROOTED, admin), (UNROOTED, CLEAN)]
+    installer = MagicMock()
+    installer.async_route = AsyncMock(return_value=OWNER_ROUTE)
+    firmware = MagicMock(path="/nonexistent/fw.zip")
+    installer.async_prepare_restore = AsyncMock(return_value=firmware)
+    installer.async_restore_owner = AsyncMock()
+    with patch(f"{REVERT}.SystemInstaller", return_value=installer):
+        result = await async_revert(hass, RevertOptions(host="10.0.0.9", firmware_version="latest"), lambda *_: None)
+    installer.async_restore_owner.assert_awaited_once_with(OWNER_ROUTE, allow_firmware_update=False, firmware=firmware)
+    assert "device_owner" in result["warnings"]
+
+
+async def test_revert_adb_root(hass: HomeAssistant, adb: MagicMock) -> None:
+    """Older models remove the /system copy with adb root where su is missing."""
+    system_copy = parse_revert_check(
+        "app=package:/data/app/x\nstock=package:/system/app/Stargate.apk\n"
+        "priv_app=/system/priv-app/ShellyElevateV2\ndebuggable=1\n"
+    )
+    adb.async_revert_check.side_effect = [(UNROOTED, system_copy), (UNROOTED, CLEAN)]
+    adb.async_adb_root = AsyncMock(return_value=True)
+    events, progress = _recorder()
+    result = await async_revert(hass, RevertOptions(host="10.0.0.9"), progress)
+    assert "system_copy_needs_root" not in result["warnings"]
+    commands = dict(adb.async_run_steps.await_args.args[0])
+    assert "rm -rf /system/priv-app/ShellyElevateV2" in commands["remove_system_copy"]
+    assert not commands["remove_system_copy"].startswith("su ")
+    assert ("adb_root", {"status": "done"}) in events
+
+
+@pytest.mark.parametrize(
+    ("chosen", "archive", "used"),
+    [
+        # by default the display stays on its own firmware when the archive has it
+        (None, ["2.8.0", "2.8.2"], "2.8.2"),
+        (None, ["2.8.5"], "latest"),
+        (None, AdbError("archive down"), "latest"),
+        # a choice is used as it is
+        ("latest", ["2.8.2"], "latest"),
+        ("2.8.5", ["2.8.2"], "2.8.5"),
+    ],
+)
+async def test_revert_device_owner_firmware(
+    hass: HomeAssistant, adb: MagicMock, chosen: str | None, archive: list[str] | Exception, used: str
+) -> None:
+    """The owner restore pins the firmware the display runs unless one was chosen."""
+    owner = parse_revert_check("app=package:/data/app/x\nstock=package:/system/app/Stargate.apk\nowner=1\n")
+    adb.async_revert_check.side_effect = [(UNROOTED, owner), (UNROOTED, CLEAN)]
+    installer = MagicMock()
+    installer.async_route = AsyncMock(return_value=OWNER_ROUTE)
+    installer.async_prepare_restore = AsyncMock(return_value=MagicMock(path="/nonexistent/fw.zip"))
+    installer.async_restore_owner = AsyncMock()
+    if isinstance(archive, Exception):
+        index = AsyncMock(side_effect=archive)
+    else:
+        infos = [FirmwareInfo(version=v, url="https://github.com/x", digest="0" * 64) for v in archive]
+        index = AsyncMock(return_value=infos)
+    with (
+        patch(f"{REVERT}.SystemInstaller", return_value=installer),
+        patch(f"{SYSTEM_INSTALL}.async_archive_index", index),
+    ):
+        await async_revert(hass, RevertOptions(host="10.0.0.9", firmware_version=chosen), lambda *_: None)
+    assert installer.async_prepare_restore.await_args.kwargs["firmware_version"] == used

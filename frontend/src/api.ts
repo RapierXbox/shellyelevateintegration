@@ -270,9 +270,17 @@ export interface StepEvent {
   legacy?: boolean;
   /** config_entry: the display was already configured and its entry was updated. */
   updated?: boolean;
+  /** route_check: the system install the display takes (see SystemRoute). */
+  method?: "gen1" | "gen2" | null;
+  /** firmware: the shelly firmware of the display (version is the one this run uses) */
+  installed?: string | null;
   /** ADB steps: the shell command (`running`) and the end of its output (`done`). */
   command?: string;
   output?: string;
+  /** system_install failed: the error key that made the provisioning fall back to the plain install */
+  reason?: string;
+  /** system_install failed: the stock update check still waits so the next system install needs a restart first */
+  reboot_needed?: boolean;
 }
 
 export interface InstallerDoneEvent {
@@ -297,7 +305,59 @@ export interface ProvisionOptions {
   disable_stock: boolean;
   profile_id: string | null;
   dashboard_url: string | null;
+  /** System app (older models) or root install via the firmware update route (newer models); see adb/system.py. */
+  system_install: boolean;
+  /** Newer models: make Shelly Elevate the device owner instead of the stock app. */
+  device_owner: boolean;
+  /** Newer models: a pinned archive firmware version for the root route; null = Shelly's current firmware. */
+  firmware_version: string | null;
+  /** Newer models: the run may update the Shelly firmware when the display is behind Shelly's current one. */
+  allow_firmware_update: boolean;
 }
+
+/** What `installer/upgrade_check` found (adb/system.py Route). */
+export interface SystemRoute {
+  sdk: number | null;
+  /** gen1: adb root and /system/priv-app; gen2: the firmware update route; null: neither works. */
+  method: "gen1" | "gen2" | null;
+  gen2_script: boolean;
+  stock_version: string | null;
+  stock_installed: boolean;
+  stock_enabled: boolean;
+  app_installed: boolean;
+  priv_app: boolean;
+  device_owner: boolean;
+}
+
+export interface UpgradeCheckResult {
+  host: string;
+  route: SystemRoute;
+}
+
+export interface UpgradeOptions {
+  device_owner: boolean;
+  allow_firmware_update: boolean;
+  firmware_version: string | null;
+}
+
+/** Firmware the newer-model install can use (installer/firmware_options). */
+export interface FirmwareOptions {
+  /** Shelly's current version, null when the update server could not be reached. */
+  latest: string | null;
+  /** The value that means "use the latest from Shelly". */
+  default: string;
+  /** Archived versions that can be pinned. */
+  versions: string[];
+}
+
+export interface UpgradeDoneEvent {
+  type: "done";
+  entry_id: string;
+  name?: string;
+  version?: string;
+}
+
+export type UpgradeEvent = StepEvent | UpgradeDoneEvent | { type: "error"; error: string };
 
 // revert to stock
 
@@ -322,9 +382,23 @@ export interface RevertFindings {
   wifi_by_app: boolean;
   /** The installer's APK is still in /data/local/tmp. */
   leftover_apk: boolean;
+  /** adb root works (older models): a /system copy can be removed without su. */
+  debuggable?: boolean;
+  /** Shelly Elevate is the device owner: the role goes back to the stock app before the uninstall. */
+  device_owner?: boolean;
+  /** Shelly Elevate is still an active device admin, which also blocks the uninstall. */
+  active_admin?: boolean;
+  /** the shelly firmware of the display which the owner restore defaults to when archived */
+  stock_version?: string | null;
 }
 
-export type RevertWarning = "wifi_by_app" | "stock_needs_root" | "system_copy_needs_root" | "stock_missing" | "no_baseline";
+export type RevertWarning =
+  | "wifi_by_app"
+  | "stock_needs_root"
+  | "system_copy_needs_root"
+  | "stock_missing"
+  | "no_baseline"
+  | "device_owner";
 
 /** What is still there after the revert: the app, its /system copy, a disabled stock app. */
 export type RevertRemaining = "app" | "system_copy" | "stock_disabled";
@@ -344,6 +418,9 @@ export interface RevertOptions {
   disable_adb: boolean;
   remove_wiki_launcher: boolean;
   accept_wifi_loss: boolean;
+  allow_firmware_update: boolean;
+  /** device owner restore: an archived version or latest and null keeps the version of the display when archived */
+  firmware_version: string | null;
 }
 
 export interface RevertStepEvent extends StepEvent {
@@ -574,6 +651,28 @@ export class ElevateApi {
         profile_id: options.profile_id || null,
         dashboard_url: options.dashboard_url?.trim() || null,
       },
+      { resubscribe: false },
+    );
+  }
+
+  // system install of an installed display
+  upgradeCheck(entryId: string): Promise<UpgradeCheckResult> {
+    return this.ws("installer/upgrade_check", { entry_id: entryId });
+  }
+
+  firmwareOptions(): Promise<FirmwareOptions> {
+    return this.ws("installer/firmware_options", {});
+  }
+
+  /** Runs the upgrade; unsubscribing cancels it (the backend still cleans up the display). */
+  subscribeUpgrade(
+    entryId: string,
+    options: UpgradeOptions,
+    callback: (event: UpgradeEvent) => void,
+  ): Promise<UnsubscribeFunc> {
+    return this.hass.connection.subscribeMessage<UpgradeEvent>(
+      callback,
+      { type: `${PREFIX}/installer/upgrade`, entry_id: entryId, ...options },
       { resubscribe: false },
     );
   }

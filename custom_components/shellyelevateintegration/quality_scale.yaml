@@ -48,10 +48,9 @@ rules:
   test-coverage:
     status: done
     comment: >
-      515 tests (pytest-homeassistant-custom-component, HA 2026.10.0), 99 % overall: every module at
-      100 % except features.py, installer.py, settings/profiles.py and websocket.py (one line each, lowest
-      module 99.3 %). CI fails below 95 % overall and when any single module is at or below 95 % (coverage
-      json check in .github/workflows/pytest.yml).
+      653 tests (pytest-homeassistant-custom-component, HA 2026.10.0), 99 % overall, lowest module
+      adb/manager.py at 97.3 %. CI fails below 95 % overall and when any single module is at or below 95 %
+      (coverage json check in .github/workflows/pytest.yml).
 
   # Gold
   devices: done

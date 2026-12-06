@@ -19,6 +19,7 @@ from homeassistant.exceptions import HomeAssistantError
 from homeassistant.helpers.entity_platform import AddConfigEntryEntitiesCallback
 
 from .adb.apk import AppRelease, async_get_releases, async_latest_release, version_key
+from .adb.system_install import ensure_idle
 from .const import DOMAIN, OPT_UPDATE_CHANNEL, UPDATE_CHANNEL_STABLE
 from .device import ShellyElevateIntegrationConfigEntry, ShellyElevateIntegrationDevice
 from .entity import ShellyElevateIntegrationEntity, ShellyElevateIntegrationEntityDescription
@@ -158,6 +159,8 @@ class ShellyElevateIntegrationAppUpdate(ShellyElevateIntegrationEntity, UpdateEn
                 )
         if release is None:
             raise HomeAssistantError(translation_domain=DOMAIN, translation_key="no_release")
+        # a system install of this display replaces the app as root meanwhile
+        ensure_idle(self.device.client.host)
         if self.device.backups is not None and self.device.available:
             # Display settings are always snapshotted before an update (cheap and local).
             await self.device.client.get_settings()

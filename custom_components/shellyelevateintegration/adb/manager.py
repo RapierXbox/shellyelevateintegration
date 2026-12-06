@@ -9,6 +9,7 @@ from datetime import datetime
 import io
 import logging
 import re
+import time
 from typing import TYPE_CHECKING, Any
 
 from homeassistant.core import CALLBACK_TYPE, HomeAssistant, callback
@@ -33,6 +34,9 @@ ProgressCallback = Callable[[str, dict[str, Any]], None]
 WATCHDOG_DELAY = 120
 WATCHDOG_MAX_DELAY = 1800
 WATCHDOG_RESTARTS = 3
+ADB_ROOT_TIMEOUT = 60
+BOOT_TIMEOUT = 300
+REBOOT_GONE_TIMEOUT = 60
 _BROADCAST_DATA = re.compile(r'Broadcast completed: result=-?\d+, data="([0-9a-fA-F]{64})"')
 
 
@@ -67,6 +71,11 @@ class AdbManager:
         self.port = port
         self._key = key
         self._lock = asyncio.Lock()
+
+    @property
+    def public_key(self) -> str:
+        """the adb public key of home assistant in the adb_keys format"""
+        return self._key.public
 
     async def _connect(self, auth_timeout: float) -> AdbDevice:
         device = create_device(self.host, self.port)
@@ -255,6 +264,78 @@ class AdbManager:
 
         await self.async_session(_run, auth_timeout=30)
 
+    async def async_download_app(self, release: AppRelease, progress: ProgressCallback | None = None) -> bytes:
+        """Download an app release (the APK bytes)."""
+        if progress:
+            progress("download", {"status": "running", "version": release.version, "command": f"GET {release.apk_url}"})
+        apk = await async_download_apk(self.hass, release)
+        if progress:
+            progress("download", {"status": "done", "bytes": len(apk)})
+        return apk
+
+    async def async_adb_root(self, *, timeout: float = ADB_ROOT_TIMEOUT) -> bool:
+        """Restart adbd as root (older models allow it) and wait until a root session works.
+
+        adbd restarts and drops the connection, also the TCP listener for a moment, so the new
+        session is retried until `timeout`.
+        """
+
+        async def _root(device: AdbDevice) -> str:
+            return str(await device.root(transport_timeout_s=10, read_timeout_s=10, timeout_s=15) or "")
+
+        try:
+            output = await self.async_session(_root, auth_timeout=10)
+        except AdbError as err:
+            # adbd often restarts before it answers
+            _LOGGER.debug("adb root on %s: %s", self.host, err)
+            output = ""
+        if "cannot run as root" in output or "production builds" in output:
+            return False
+        deadline = time.monotonic() + timeout
+        while time.monotonic() < deadline:
+            await asyncio.sleep(2)
+            try:
+                if (await self.async_shell("id -u", timeout=10, auth_timeout=10)).strip() == "0":
+                    return True
+            except AdbError:
+                continue
+        return False
+
+    async def async_boot_id(self) -> str | None:
+        """The kernel's id of the current boot (it changes with every boot), None when unknown."""
+        try:
+            return (await self.async_shell("cat /proc/sys/kernel/random/boot_id", timeout=10)).strip() or None
+        except AdbError:
+            return None
+
+    async def async_wait_for_boot(
+        self, *, timeout: float = BOOT_TIMEOUT, boot_id: str | None = None, auth_timeout: float = 10
+    ) -> bool:
+        """After a reboot: wait until the display has dropped off ADB and finished booting again.
+
+        With the boot id from before the reboot, a reboot that never happened does not count as one.
+        a longer auth_timeout leaves time to allow the key on the screen again
+        """
+        deadline = time.monotonic() + REBOOT_GONE_TIMEOUT
+        while time.monotonic() < deadline and await self.async_is_reachable(auth_timeout=5):
+            await asyncio.sleep(2)
+        deadline = time.monotonic() + timeout
+        while time.monotonic() < deadline:
+            await asyncio.sleep(5)
+            try:
+                booted = await self.async_shell("getprop sys.boot_completed", timeout=10, auth_timeout=auth_timeout)
+                if booted.strip() != "1":
+                    continue
+                if boot_id is None:
+                    return True
+                # a failed read does not count as a new boot
+                current = await self.async_boot_id()
+                if current is not None and current != boot_id:
+                    return True
+            except AdbError:
+                continue
+        return False
+
     async def async_install_app(
         self,
         release: AppRelease | None = None,
@@ -270,11 +351,7 @@ class AdbManager:
             release = await async_latest_release(self.hass, channel)
             if release is None:
                 raise AdbError(translation_domain=DOMAIN, translation_key="no_release")
-        if progress:
-            progress("download", {"status": "running", "version": release.version, "command": f"GET {release.apk_url}"})
-        apk = await async_download_apk(self.hass, release)
-        if progress:
-            progress("download", {"status": "done", "bytes": len(apk)})
+        apk = await self.async_download_app(release, progress)
         await self.async_install_apk(apk, progress)
         if post_install:
             if sdk is None:

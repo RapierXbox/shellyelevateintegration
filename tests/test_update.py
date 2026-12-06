@@ -196,3 +196,20 @@ async def test_install_over_adb(hass: HomeAssistant, display: FakeDisplay, mock_
     await _install(hass)
     device.adb.async_install_app.assert_awaited_once_with(STABLE, post_install=False)
     device.permissions.async_after_update.assert_called_once()
+
+
+async def test_update_during_system_install(
+    hass: HomeAssistant, init_integration: MockConfigEntry, display: FakeDisplay
+) -> None:
+    """No app update while a system install replaces the app as root on the same display."""
+    from custom_components.shellyelevateintegration.adb import system_install
+
+    host = init_integration.runtime_data.client.host
+    system_install._RUNNING.add(host)
+    try:
+        with pytest.raises(HomeAssistantError) as err:
+            await _install(hass)
+    finally:
+        system_install._RUNNING.discard(host)
+    assert err.value.translation_key == "system_install_running"
+    assert not any(command == "app.update" for command, _params in display.commands)

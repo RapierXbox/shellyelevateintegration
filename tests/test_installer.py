@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from collections.abc import Generator
+from dataclasses import replace
 from typing import Any
 from unittest.mock import AsyncMock, MagicMock, patch
 
@@ -16,6 +17,7 @@ from pytest_homeassistant_custom_component.common import MockConfigEntry
 from custom_components.shellyelevateintegration.adb.baseline import async_get_baseline_store
 from custom_components.shellyelevateintegration.adb.manager import AdbError
 from custom_components.shellyelevateintegration.adb.steps import Platform
+from custom_components.shellyelevateintegration.adb.system import Route, parse_route
 from custom_components.shellyelevateintegration.api import (
     ShellyElevateIntegrationAuthError,
     ShellyElevateIntegrationCertificateError,
@@ -29,7 +31,11 @@ from custom_components.shellyelevateintegration.const import (
 )
 from custom_components.shellyelevateintegration.installer import (
     ProvisionOptions,
+    UpgradeOptions,
+    async_firmware_options,
     async_provision,
+    async_upgrade,
+    async_upgrade_check,
     default_dashboard_url,
 )
 from custom_components.shellyelevateintegration.settings.profiles import async_get_profile_manager
@@ -261,3 +267,204 @@ async def test_default_dashboard_url(hass: HomeAssistant) -> None:
         assert default_dashboard_url(hass) is None
     hass.config.internal_url = "http://192.168.1.10:8123"
     assert default_dashboard_url(hass) == "http://192.168.1.10:8123"
+
+
+def _route(output: str) -> Route:
+    return parse_route(output)
+
+
+GEN2_ROUTE = "sdk=30\ngen2_script=/system/bin/check_stargate_update.sh\nstock=package:/x\nstock_disabled=0\n"
+GEN1_ROUTE = "sdk=24\ndebuggable=1\nstock=package:/x\n"
+
+
+@pytest.fixture
+def system_installer() -> Generator[MagicMock]:
+    """The system install, without a display behind it."""
+    installer = MagicMock()
+    installer.async_route = AsyncMock(return_value=_route(GEN2_ROUTE))
+    installer.async_install = AsyncMock()
+    with patch(f"{INSTALLER}.SystemInstaller", return_value=installer):
+        yield installer
+
+
+@pytest.mark.parametrize(
+    ("route", "disable_stock"),
+    [
+        (GEN2_ROUTE, False),
+        (GEN2_ROUTE + "home=l.l/l.l.MainActivity\n", False),
+        (GEN1_ROUTE, False),
+        (GEN1_ROUTE + "home=cloud.shelly.stargate/.Main\n", False),
+        (GEN1_ROUTE + "home=l.l/l.l.MainActivity\n", True),
+    ],
+)
+async def test_provision_system_install(
+    hass: HomeAssistant,
+    display: FakeDisplay,
+    adb: MagicMock,
+    probe: AsyncMock,
+    system_installer: MagicMock,
+    route: str,
+    disable_stock: bool,
+) -> None:
+    """The system install replaces the plain one; the home app is never changed.
+
+    The older models get the stock app disabled only when another app is the home app.
+    """
+    system_installer.async_route.return_value = _route(route)
+    adb.async_download_app = AsyncMock(return_value=b"apk")
+    await async_provision(
+        hass, ProvisionOptions(host=HOST, device_owner=False, allow_firmware_update=True), lambda *_: None
+    )
+    await hass.async_block_till_done()
+    adb.async_install_app.assert_not_awaited()
+    assert system_installer.async_install.await_args.args[1] == b"apk"
+    assert system_installer.async_install.await_args.kwargs == {
+        "device_owner": False,
+        "allow_firmware_update": True,
+        "firmware_version": None,
+    }
+    post = dict(adb.async_run_steps.await_args_list[0].args[0])
+    assert ("disable_stock" in post) is disable_stock
+
+
+async def test_provision_system_install_fallback(
+    hass: HomeAssistant, display: FakeDisplay, adb: MagicMock, probe: AsyncMock, system_installer: MagicMock
+) -> None:
+    """A display that takes no system install gets the plain one, with a warning step."""
+    system_installer.async_route.return_value = _route("sdk=30\n")
+    events, progress = _recorder()
+    await async_provision(hass, ProvisionOptions(host=HOST), progress)
+    await hass.async_block_till_done()
+    system_installer.async_install.assert_not_awaited()
+    adb.async_install_app.assert_awaited_once()
+    assert _status(events, "system_install") == "failed"
+
+    adb.async_install_app.reset_mock()
+    system_installer.async_route.reset_mock()
+    await async_provision(hass, ProvisionOptions(host=HOST, system_install=False), lambda *_: None)
+    await hass.async_block_till_done()
+    system_installer.async_route.assert_not_awaited()
+    adb.async_install_app.assert_awaited_once()
+
+
+@pytest.mark.parametrize(("key", "falls_back"), [("swap_missed", True), ("payload_install_failed", False)])
+async def test_provision_system_install_failed(
+    hass: HomeAssistant,
+    display: FakeDisplay,
+    adb: MagicMock,
+    probe: AsyncMock,
+    system_installer: MagicMock,
+    key: str,
+    falls_back: bool,
+) -> None:
+    """A system install that stopped before changing anything falls back; anything later is an error."""
+    adb.async_download_app = AsyncMock(return_value=b"apk")
+    system_installer.async_install.side_effect = AdbError(translation_domain=DOMAIN, translation_key=key)
+    events, progress = _recorder()
+    if falls_back:
+        await async_provision(hass, ProvisionOptions(host=HOST), progress)
+        await hass.async_block_till_done()
+        adb.async_install_app.assert_awaited_once()
+        assert _status(events, "system_install") == "failed"
+        # the panel tells why and that the waiting update check needs a restart first
+        fallback = next(data for step, data in events if step == "system_install")
+        assert fallback["reason"] == "swap_missed"
+        assert fallback["reboot_needed"] is True
+    else:
+        with pytest.raises(AdbError):
+            await async_provision(hass, ProvisionOptions(host=HOST), progress)
+        adb.async_install_app.assert_not_awaited()
+
+
+async def test_upgrade(
+    hass: HomeAssistant,
+    init_integration: MockConfigEntry,
+    display: FakeDisplay,
+    adb: MagicMock,
+    probe: AsyncMock,
+    system_installer: MagicMock,
+) -> None:
+    """An installed display moves to the system install without being paired again."""
+    adb.async_download_app = AsyncMock(return_value=b"apk")
+    events, progress = _recorder()
+    # the installed version is a release and is installed again
+    installed = replace(RELEASES[1], version=display.info["fw"])
+    with patch(f"{INSTALLER}.async_get_releases", AsyncMock(return_value=[RELEASES[0], installed])):
+        result = await async_upgrade(hass, UpgradeOptions(entry_id=init_integration.entry_id), progress)
+    assert result["version"] == display.info["fw"]
+    assert adb.async_download_app.await_args.args[0] == installed
+    assert result["entry_id"] == init_integration.entry_id
+    assert result["name"] == init_integration.title
+    system_installer.async_install.assert_awaited_once()
+    adb.async_provision.assert_not_awaited()
+    assert _status(events, "wait_app") == "done"
+    post = dict(adb.async_run_steps.await_args.args[0])
+    assert "disable_stock" not in post
+
+    check = await async_upgrade_check(hass, init_integration.entry_id)
+    assert check["route"]["method"] == "gen2"
+    assert check["host"] == HOST
+
+
+async def test_upgrade_errors(
+    hass: HomeAssistant, init_integration: MockConfigEntry, adb: MagicMock, system_installer: MagicMock
+) -> None:
+    """An unknown entry, or a display that takes no system install."""
+    with pytest.raises(HomeAssistantError) as err:
+        await async_upgrade(hass, UpgradeOptions(entry_id="nope"), lambda *_: None)
+    assert err.value.translation_key == "device_not_found"
+    system_installer.async_route.return_value = _route("sdk=30\n")
+    installed = replace(RELEASES[1], version=init_integration.runtime_data.info.fw_version)
+    with (
+        patch(f"{INSTALLER}.async_get_releases", AsyncMock(return_value=[installed])),
+        pytest.raises(AdbError) as err,
+    ):
+        await async_upgrade(hass, UpgradeOptions(entry_id=init_integration.entry_id), lambda *_: None)
+    assert err.value.translation_key == "system_install_unavailable"
+    adb.async_shell.side_effect = AdbError("refused")
+    events, progress = _recorder()
+    with pytest.raises(AdbError):
+        await async_upgrade(hass, UpgradeOptions(entry_id=init_integration.entry_id), progress)
+    assert _status(events, "adb_connect") == "failed"
+
+
+async def test_upgrade_unknown_version(
+    hass: HomeAssistant, init_integration: MockConfigEntry, adb: MagicMock, system_installer: MagicMock
+) -> None:
+    """An app version that is no release is refused instead of swapped for another version."""
+    with pytest.raises(HomeAssistantError) as err:
+        await async_upgrade(hass, UpgradeOptions(entry_id=init_integration.entry_id), lambda *_: None)
+    assert err.value.translation_key == "upgrade_version_unknown"
+    assert err.value.translation_placeholders == {"version": init_integration.runtime_data.info.fw_version}
+    system_installer.async_install.assert_not_awaited()
+
+    # an entry that is not loaded has no known version either
+    await hass.config_entries.async_unload(init_integration.entry_id)
+    with pytest.raises(HomeAssistantError) as err:
+        await async_upgrade(hass, UpgradeOptions(entry_id=init_integration.entry_id), lambda *_: None)
+    assert err.value.translation_placeholders == {"version": "?"}
+
+
+async def test_firmware_options(hass: HomeAssistant) -> None:
+    """Shelly's current firmware and the archive, each still shown when the other cannot be read."""
+    archived = [MagicMock(version="2.8.2"), MagicMock(version="2.8.5")]
+    current = MagicMock(version="2.8.5")
+    with (
+        patch(f"{INSTALLER}.async_archive_index", AsyncMock(return_value=archived)),
+        patch(f"{INSTALLER}.async_firmware_info", AsyncMock(return_value=current)),
+    ):
+        assert await async_firmware_options(hass) == {
+            "latest": "2.8.5",
+            "default": "latest",
+            "versions": ["2.8.2", "2.8.5"],
+        }
+    with (
+        patch(f"{INSTALLER}.async_archive_index", AsyncMock(side_effect=AdbError("archive down"))),
+        patch(f"{INSTALLER}.async_firmware_info", AsyncMock(return_value=current)),
+    ):
+        assert await async_firmware_options(hass) == {"latest": "2.8.5", "default": "latest", "versions": []}
+    with (
+        patch(f"{INSTALLER}.async_archive_index", AsyncMock(return_value=archived)),
+        patch(f"{INSTALLER}.async_firmware_info", AsyncMock(side_effect=AdbError("shelly down"))),
+    ):
+        assert (await async_firmware_options(hass))["latest"] is None

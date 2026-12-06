@@ -691,6 +691,78 @@
     },
     "wake_word_download_failed": {
       "message": "Das Aktivierungswort {model} konnte nicht heruntergeladen werden: {error}"
+    },
+    "system_install_unavailable": {
+      "message": "Dieses Display unterstützt keine Systeminstallation: Es erlaubt weder adb root noch hat es den Update-Weg der Shelly-Firmware (die Shelly-App muss installiert und aktiviert sein)."
+    },
+    "adb_root_failed": {
+      "message": "adb root hat auf diesem Display nicht funktioniert. Starte das Display neu und versuche es noch einmal."
+    },
+    "system_not_writable": {
+      "message": "/system ließ sich auch als root nicht beschreiben, die App wurde dort nicht abgelegt."
+    },
+    "system_install_missing": {
+      "message": "Die App ist nach dem Neustart nicht installiert. Sieh im Log des Displays nach."
+    },
+    "firmware_download_failed": {
+      "message": "Die Shelly-Firmware konnte nicht geladen werden: {error}"
+    },
+    "firmware_newer": {
+      "message": "Das Display hat die Shelly-Firmware {installed}, dieser Lauf verwendet {official}. Verliert die Installation das Rennen, wird das Display auf {official} aktualisiert. Aktualisiere das Display zuerst in den Shelly-Einstellungen, wähle die Version des Displays oder erlaube das Firmware-Update."
+    },
+    "firmware_older": {
+      "message": "Das Display hat die Shelly-Firmware {installed}, neuer als die von diesem Lauf verwendete {official}. Ein verlorenes Rennen würde es herabstufen, deshalb wird das nicht gemacht. Wähle die Version des Displays oder eine neuere."
+    },
+    "firmware_unknown": {
+      "message": "Die Shelly-Firmware des Displays ({installed}) ließ sich nicht mit der aktuellen ({official}) vergleichen."
+    },
+    "stock_update_busy": {
+      "message": "Auf dem Display läuft noch eine Shelly-Updateprüfung. Warte zehn Minuten und versuche es erneut; starte das Display nur neu, wenn das bleibt."
+    },
+    "stock_not_running": {
+      "message": "Die Shelly-App läuft nicht, also würde nichts die Firmware prüfen. Es wurde nichts gestartet. Starte das Display neu und versuche es direkt danach noch einmal."
+    },
+    "watcher_failed": {
+      "message": "Der Watcher ist auf dem Display nicht gestartet. Es wurde nichts gestartet."
+    },
+    "swap_missed": {
+      "message": "Die Shelly-App hat die Firmware nicht rechtzeitig geprüft. Beide Dateien wurden entfernt, es wurde nichts installiert. Die Shelly-Updateprüfung wartet aber weiter, deshalb wird die nächste Systeminstallation bis zu einem Neustart abgelehnt: Starte das Display neu und versuche es direkt danach noch einmal."
+    },
+    "swap_verified_not_swapped": {
+      "message": "Die Firmware wurde geprüft, aber nicht getauscht. Der Shelly-Updater installiert eventuell gerade die offizielle Firmware: Display zehn Minuten lang nicht ausstecken oder neu starten."
+    },
+    "swap_unknown": {
+      "message": "Die Verbindung zum Display ging während der Firmware-Prüfung verloren, ob das Update noch läuft, ist unklar. Display zehn Minuten lang nicht ausstecken oder neu starten; wenn es aktualisiert, lass es fertig werden."
+    },
+    "payload_unconfirmed": {
+      "message": "Der Tausch hat geklappt, die Installation wurde aber nicht bestätigt. Der Shelly-Updater installiert eventuell gerade die offizielle Firmware: Display zehn Minuten lang nicht ausstecken oder neu starten."
+    },
+    "stock_refused": {
+      "message": "Der Shelly-Updater hat die Firmware abgelehnt, es wurde nichts installiert. Starte das Display neu und versuche es noch einmal."
+    },
+    "payload_timeout": {
+      "message": "Die Installation als root wurde nicht rechtzeitig fertig. Das Display wurde nicht neu gestartet; sieh in /data/local/tmp/se_payload.log nach."
+    },
+    "payload_install_failed": {
+      "message": "Die Installation der App als root ist fehlgeschlagen, das Display wurde nicht neu gestartet: {log}"
+    },
+    "boot_timeout": {
+      "message": "Das Display war nach dem Neustart nicht wieder über ADB erreichbar. Gib ihm noch ein paar Minuten."
+    },
+    "owner_restore_failed": {
+      "message": "Shelly Elevate ist nach der Wiederherstellung noch Geräteeigentümer und kann nicht deinstalliert werden."
+    },
+    "payload_running": {
+      "message": "Die Verbindung zum Display ging verloren, während die Installation dort als root läuft. Display zehn Minuten lang nicht ausstecken oder neu starten, danach die Installation noch einmal starten."
+    },
+    "system_install_running": {
+      "message": "Auf diesem Display läuft schon eine Systeminstallation von Home Assistant. Warte, bis sie fertig ist."
+    },
+    "firmware_unavailable": {
+      "message": "Die gewählte Firmwareversion {version} steht im Archiv nicht zur Verfügung. Wähle eine andere Version oder die aktuelle von Shelly."
+    },
+    "upgrade_version_unknown": {
+      "message": "Die installierte Shelly-Elevate-Version {version} ist kein veröffentlichtes Release, deshalb kann die Systeminstallation sie nicht erneut installieren. Aktualisiere die App zuerst auf ein Release."
     }
   },
   "services": {
@@ -953,6 +1025,14 @@
         "accept_wifi_loss": {
           "name": "WLAN-Verlust akzeptieren",
           "description": "Auch zurücksetzen, wenn das WLAN des Displays in ShellyElevate eingerichtet wurde: Die Deinstallation entfernt dieses Netzwerk."
+        },
+        "allow_firmware_update": {
+          "name": "Shelly-Firmware-Update erlauben",
+          "description": "Nur für Displays mit Shelly Elevate als Geräteeigentümer: Die Rückgabe der Rolle kann die Shelly-Firmware aktualisieren, wenn das Display eine ältere Version als die verwendete hat."
+        },
+        "firmware_version": {
+          "name": "Firmwareversion",
+          "description": "Nur für Displays mit Shelly Elevate als Geräteeigentümer: die signierte Shelly-Firmware für die Rückgabe der Rolle, eine archivierte Version oder \"latest\" für die aktuelle von Shelly. Leer behält die Version des Displays, wenn das Archiv sie hat."
         }
       }
     }

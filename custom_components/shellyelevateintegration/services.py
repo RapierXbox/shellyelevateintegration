@@ -18,6 +18,7 @@ from homeassistant.helpers.service import async_register_admin_service
 from homeassistant.util.json import JsonValueType
 
 from .adb.apk import async_get_releases
+from .adb.system_install import ensure_idle
 from .const import DOMAIN, OPT_UPDATE_CHANNEL, UPDATE_CHANNEL_STABLE
 from .device import ShellyElevateIntegrationConfigEntry, ShellyElevateIntegrationDevice
 from .revert import RevertOptions, async_revert
@@ -56,6 +57,8 @@ ATTR_REBOOT = "reboot"
 ATTR_DISABLE_ADB = "disable_adb"
 ATTR_REMOVE = "remove_from_home_assistant"
 ATTR_ACCEPT_WIFI = "accept_wifi_loss"
+ATTR_ALLOW_FIRMWARE_UPDATE = "allow_firmware_update"
+ATTR_FIRMWARE_VERSION = "firmware_version"
 
 STRING_LIST = vol.All(cv.ensure_list, [cv.string])
 
@@ -308,12 +311,14 @@ def async_setup_services(hass: HomeAssistant) -> None:
         device = _get_device(hass, call.data[ATTR_DEVICE_ID])
         if device.adb is None:
             raise ServiceValidationError(translation_domain=DOMAIN, translation_key="adb_disabled")
+        ensure_idle(device.adb.host)
         return {"output": await device.adb.async_shell(call.data[ATTR_COMMAND], timeout=60)}
 
     async def install_app(call: ServiceCall) -> ServiceResponse:
         device = _get_device(hass, call.data[ATTR_DEVICE_ID])
         if device.adb is None:
             raise ServiceValidationError(translation_domain=DOMAIN, translation_key="adb_disabled")
+        ensure_idle(device.adb.host)
         release = None
         if version := call.data.get(ATTR_VERSION):
             release = next((r for r in await async_get_releases(hass) if r.version == version), None)
@@ -335,6 +340,7 @@ def async_setup_services(hass: HomeAssistant) -> None:
         device = _get_device(hass, call.data[ATTR_DEVICE_ID])
         if device.adb is None:
             raise ServiceValidationError(translation_domain=DOMAIN, translation_key="adb_disabled")
+        ensure_idle(device.adb.host)
         path = Path(hass.config.path(call.data[ATTR_PATH])).resolve()
         config_dir = Path(hass.config.config_dir).resolve()
         if not (path.is_relative_to(config_dir) or hass.config.is_allowed_path(str(path))):
@@ -362,6 +368,9 @@ def async_setup_services(hass: HomeAssistant) -> None:
             reboot=call.data[ATTR_REBOOT],
             disable_adb=call.data[ATTR_DISABLE_ADB],
             accept_wifi_loss=call.data[ATTR_ACCEPT_WIFI],
+            allow_firmware_update=call.data[ATTR_ALLOW_FIRMWARE_UPDATE],
+            # none lets the revert keep the display on its own firmware when the archive has it
+            firmware_version=call.data.get(ATTR_FIRMWARE_VERSION),
         )
         return await async_revert(hass, options, lambda step, data: None)
 
@@ -473,6 +482,8 @@ def async_setup_services(hass: HomeAssistant) -> None:
                 vol.Optional(ATTR_REBOOT, default=True): cv.boolean,
                 vol.Optional(ATTR_DISABLE_ADB, default=False): cv.boolean,
                 vol.Optional(ATTR_ACCEPT_WIFI, default=False): cv.boolean,
+                vol.Optional(ATTR_ALLOW_FIRMWARE_UPDATE, default=False): cv.boolean,
+                vol.Optional(ATTR_FIRMWARE_VERSION): cv.string,
             }
         ),
         supports_response=SupportsResponse.OPTIONAL,

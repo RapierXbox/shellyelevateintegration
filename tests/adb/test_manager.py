@@ -412,3 +412,35 @@ async def test_watchdog_app_comes_back_meanwhile(
     adb.async_restart_app.assert_awaited_once()
     watchdog.async_stop()
     await watchdog._check(dt_util.utcnow())
+
+
+@pytest.mark.parametrize(("after", "booted"), [("boot-2", True), ("boot-1", False)])
+async def test_wait_for_boot_needs_a_new_boot(hass: HomeAssistant, adb_key: AdbKey, after: str, booted: bool) -> None:
+    """A reboot that never happened (same boot id) is not taken as one."""
+    manager = AdbManager(hass, "192.168.1.50", adb_key)
+
+    async def shell(command: str, **kwargs: Any) -> str:
+        return "1" if "boot_completed" in command else after
+
+    clock = iter(range(0, 100000, 10))
+    with (
+        patch.object(manager, "async_is_reachable", AsyncMock(return_value=False)),
+        patch.object(manager, "async_shell", side_effect=shell),
+        patch(f"{MANAGER}.asyncio.sleep", AsyncMock()),
+        patch(f"{MANAGER}.time.monotonic", side_effect=lambda: next(clock)),
+    ):
+        assert await manager.async_wait_for_boot(timeout=100, boot_id="boot-1") is booted
+
+
+async def test_wait_for_boot_auth_timeout(hass: HomeAssistant, adb_key: AdbKey) -> None:
+    """After the reboot each try may wait longer for the key to be allowed on the screen."""
+    manager = AdbManager(hass, "192.168.1.50", adb_key)
+    shell = AsyncMock(return_value="1")
+    with (
+        patch.object(manager, "async_is_reachable", AsyncMock(return_value=False)),
+        patch.object(manager, "async_shell", shell),
+        patch(f"{MANAGER}.asyncio.sleep", AsyncMock()),
+    ):
+        assert await manager.async_wait_for_boot(auth_timeout=60)
+    assert shell.await_args.kwargs["auth_timeout"] == 60
+    assert manager.public_key == adb_key.public

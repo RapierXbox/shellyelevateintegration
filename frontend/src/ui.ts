@@ -35,6 +35,7 @@ declare global {
     "se-open-tab": CustomEvent<OpenTabDetail>;
     "se-refresh-devices": CustomEvent<undefined>;
     "se-revert": CustomEvent<RevertTarget>;
+    "se-upgrade": CustomEvent<UpgradeTarget>;
     "se-entry-selected": CustomEvent<{ entryId: string }>;
     /** Unsaved changes of the Settings tab, null when there are none. */
     "se-unsaved": CustomEvent<{ count: number; name: string } | null>;
@@ -116,6 +117,17 @@ export interface RevertTarget {
   entryId?: string;
   name?: string;
 }
+
+/** An installed display to move to the system install. */
+export interface UpgradeTarget {
+  entryId: string;
+  name: string;
+  host: string;
+}
+
+/** Open the install tab in its "move to the system install" mode. */
+export const openUpgrade = (el: HTMLElement, target: UpgradeTarget): void =>
+  fireEvent<UpgradeTarget>(el, "se-upgrade", target);
 
 /** Open the "Revert to stock" dialog of the root panel. */
 export const openRevert = (el: HTMLElement, target: RevertTarget = {}): void =>

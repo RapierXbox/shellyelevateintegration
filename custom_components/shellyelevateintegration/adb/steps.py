@@ -118,22 +118,21 @@ def adb_setup_commands(adb_public_key: str | None, *, root: bool) -> list[tuple[
     ]
     if adb_public_key and root:
         # writing adb_keys needs root
-        key = adb_public_key.strip()
-        steps.append(
-            (
-                "adb_key",
-                _as_root(
-                    "mkdir -p /data/misc/adb"
-                    f" && (grep -qF {_q(key.split()[0])} /data/misc/adb/adb_keys 2>/dev/null"
-                    f" || echo {_q(key)} >> /data/misc/adb/adb_keys)"
-                    " && chown system:shell /data/misc/adb/adb_keys"
-                    " && chmod 0640 /data/misc/adb/adb_keys"
-                    " && (restorecon /data/misc/adb/adb_keys 2>/dev/null; true)",
-                    root,
-                ),
-            )
-        )
+        steps.append(("adb_key", _as_root(adb_key_command(adb_public_key), root)))
     return steps
+
+
+def adb_key_command(adb_public_key: str) -> str:
+    """adds the installer key to adb_keys once as root so adb needs no prompt on the screen"""
+    key = adb_public_key.strip()
+    return (
+        "mkdir -p /data/misc/adb"
+        f" && (grep -qF {_q(key.split()[0])} /data/misc/adb/adb_keys 2>/dev/null"
+        f" || echo {_q(key)} >> /data/misc/adb/adb_keys)"
+        " && chown system:shell /data/misc/adb/adb_keys"
+        " && chmod 0640 /data/misc/adb/adb_keys"
+        " && (restorecon /data/misc/adb/adb_keys 2>/dev/null; true)"
+    )
 
 
 BASELINE_COMMAND = (
@@ -378,12 +377,17 @@ REVERT_CHECK = (
     f" echo stock=$(pm path {STOCK_PACKAGE} | head -n 1);"
     f" echo stock_disabled=$(pm list packages -d {STOCK_PACKAGE} | grep -c {_STOCK_LINE});"
     f" echo stock_state=$(dumpsys package {STOCK_PACKAGE} | grep -oE 'enabled=[0-9]' | head -n 1);"
+    f" echo stock_version=$(dumpsys package {STOCK_PACKAGE} | grep -m 1 -oE 'versionName=[^ ]+' | cut -d= -f2);"
     " echo stock_home=$(cmd package query-activities --brief -a android.intent.action.MAIN"
     f" -c android.intent.category.HOME 2>/dev/null | grep -m 1 {STOCK_PACKAGE}/);"
     f" echo legacy_v1=$(pm path {LEGACY_V1_PACKAGE} | head -n 1);"
     f" echo wiki_launcher=$(pm path {WIKI_LAUNCHER_PACKAGE} | head -n 1);"
     f" echo wifi_by_app=$(dumpsys wifi 2>/dev/null | grep -c 'creatorName={APP_PACKAGE}');"
-    f" echo leftover_apk=$(ls {REMOTE_APK} 2>/dev/null)"
+    f" echo leftover_apk=$(ls {REMOTE_APK} 2>/dev/null);"
+    " echo debuggable=$(getprop ro.debuggable);"
+    f" echo owner=$(dumpsys device_policy 2>/dev/null | grep -A 3 'Device Owner' | grep -c '{{{APP_PACKAGE}/');"
+    " echo admin=$(dumpsys device_policy 2>/dev/null | sed -n '/Enabled Device Admins/,$p'"
+    f" | grep -c '{APP_PACKAGE}/')"
 )
 """Read-only: what is on the display, before anything is changed."""
 
@@ -403,6 +407,21 @@ class RevertCheck:
     wiki_launcher: bool
     wifi_by_app: bool
     leftover_apk: bool
+    debuggable: bool = False
+    """'adb root' works (older models), which can remove a /system copy without su."""
+    device_owner: bool = False
+    """Shelly Elevate is the device owner (system install on newer models): it cannot be uninstalled before
+    the owner role is given back to the stock app."""
+    stock_version: str | None = None
+    """the shelly firmware version the owner restore defaults to"""
+    active_admin: bool = False
+    """Shelly Elevate is an active device admin. android 11 cannot drop a normal admin over adb and
+    blocks the uninstall so the owner restore runs for it too"""
+
+    @property
+    def needs_owner_restore(self) -> bool:
+        """The owner files or the admin record have to go back over the firmware update path."""
+        return self.device_owner or self.active_admin
 
     def as_dict(self) -> dict[str, Any]:
         """For the panel."""
@@ -431,6 +450,10 @@ def parse_revert_check(output: str) -> RevertCheck:
         wiki_launcher=values.get("wiki_launcher", "").startswith("package:"),
         wifi_by_app=count("wifi_by_app"),
         leftover_apk=bool(values.get("leftover_apk")),
+        debuggable=values.get("debuggable") == "1",
+        device_owner=count("owner"),
+        active_admin=count("admin"),
+        stock_version=values.get("stock_version") or None,
     )
 
 
@@ -440,20 +463,35 @@ def revert_commands(
     root: bool,
     baseline: dict[str, str] | None = None,
     remove_wiki_launcher: bool = True,
+    shell_root: bool = False,
 ) -> list[tuple[str, str]]:
     """Undo everything ShellyElevate and its installation changed, ending with the stock app.
 
     Order matters: stop the app (its watchdog would restart things), give the display its stock
     home app back before any launcher is removed, then uninstall and remove leftovers. ADB is
     left on (see `disable_adb_commands`, which must run last). Failures are not fatal; the
-    caller reports them.
+    caller reports them. `shell_root`: adbd runs as root (adb root), so root steps run without su.
     """
+    can_root, su = (True, False) if shell_root else (root, root)
+    return _revert_commands(
+        check, can_root=can_root, su=su, baseline=baseline, remove_wiki_launcher=remove_wiki_launcher
+    )
+
+
+def _revert_commands(
+    check: RevertCheck,
+    *,
+    can_root: bool,
+    su: bool,
+    baseline: dict[str, str] | None,
+    remove_wiki_launcher: bool,
+) -> list[tuple[str, str]]:
     pkg, stock = APP_PACKAGE, STOCK_PACKAGE
     baseline = baseline or {}
     steps: list[tuple[str, str]] = [("stop_app", f"am force-stop {pkg}")]
     if check.stock_installed:
         # state 2 (`pm disable` as root) needs root to undo; state 3 (disable-user) does not
-        steps.append(("enable_stock", _as_root(f"pm enable {stock}", root and check.stock_disabled_by_root)))
+        steps.append(("enable_stock", _as_root(f"pm enable {stock}", su and check.stock_disabled_by_root)))
         steps.append(("stock_overlay", f"appops set {stock} SYSTEM_ALERT_WINDOW default"))
         home = baseline.get("home") if str(baseline.get("home", "")).startswith(f"{stock}/") else check.stock_home
         if home:
@@ -474,7 +512,7 @@ def revert_commands(
         # On a /system copy this only removes the update; the copy itself is removed below.
         steps.append(("uninstall", f"pm uninstall {pkg}"))
     if check.priv_app or check.init_rc:
-        if root:
+        if can_root:
             # Android 7/8 mount /system; system-as-root (Android 10+) mounts /
             remount = "mount -o rw,remount /system 2>/dev/null || mount -o rw,remount /"
             readonly = "mount -o ro,remount /system 2>/dev/null || mount -o ro,remount /"
@@ -485,7 +523,7 @@ def revert_commands(
                         f"{remount}; rm -rf {PRIV_APP_DIR} {INIT_RC};"
                         " rm -f /data/dalvik-cache/*/system@priv-app@ShellyElevateV2@*;"
                         f" {readonly}; true",
-                        root,
+                        su,
                     ),
                 )
             )
@@ -498,8 +536,8 @@ def revert_commands(
         # only once the stock app is the home app again
         steps.append(("uninstall_launcher", f"pm uninstall {WIKI_LAUNCHER_PACKAGE}"))
     cleanup = f"rm -f {REMOTE_APK}"
-    if root:
-        cleanup += "; " + _as_root(f"rm -f {' '.join(CACHE_FILES)} /data/misc/wifi/wpa_supplicant.conf.new", root)
+    if can_root:
+        cleanup += "; " + _as_root(f"rm -f {' '.join(CACHE_FILES)} /data/misc/wifi/wpa_supplicant.conf.new", su)
     steps.append(("cleanup", cleanup))
     if check.stock_installed:
         steps.append(("start_stock", "am start -a android.intent.action.MAIN -c android.intent.category.HOME"))

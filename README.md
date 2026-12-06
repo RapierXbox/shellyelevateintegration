@@ -45,6 +45,24 @@ Or add it by hand:
 Home Assistant installs the app and adds the display. To undo all of it, use
 Revert to stock in the panel.
 
+### System install
+
+By default the app goes on the display with the system install, so the stock Shelly app no
+longer takes over the display after a restart:
+
+- Older models (Android 7) allow `adb root`. The app becomes a system app and the stock app is
+  disabled.
+- Newer models (XL, X2i, X1i, U1, D1) refuse root. Home Assistant downloads the current Shelly
+  firmware from Shelly and uses the display's own update check to install the app as root. It
+  can also make ShellyElevate the device owner instead of the stock app. The display restarts
+  once and must not be unplugged meanwhile. If the display runs an older Shelly firmware than
+  Shelly's current one, update it first or allow the firmware update in the options.
+
+The home app is not changed, so a home app such as Ultra Small Launcher stays. Where neither
+way works, the app is installed the plain way. Displays that were installed before can be moved
+over with Move to system install in the display's menu on the Displays tab; pairing and
+settings are kept. This route is new and not yet tested on every model.
+
 ## Setup fields
 
 When you add a display by hand:
@@ -186,6 +204,9 @@ thermostat.
   integration in Home Assistant.
 - Installing the app, granting permissions and reverting to stock need ADB over Wi-Fi on the
   display, and so do screenshots on displays where the app cannot take them itself.
+- The system install on newer models needs the stock Shelly app installed and enabled, and
+  Home Assistant needs internet access to download the Shelly firmware. Reverting a display
+  where ShellyElevate is the device owner runs the same firmware route again.
 - Displays without their own temperature sensor (XL, X2i, X1i) need another temperature sensor
   for the thermostat. The D1 has no relays and cannot be a thermostat.
 

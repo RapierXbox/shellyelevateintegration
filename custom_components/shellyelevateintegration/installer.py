@@ -8,12 +8,14 @@ over a token and settings, and adds the display.
 from __future__ import annotations
 
 import asyncio
+import contextlib
 from dataclasses import dataclass
 import logging
 import secrets
 import time
 from typing import Any
 
+from homeassistant.config_entries import ConfigEntryState
 from homeassistant.const import CONF_HOST, CONF_PORT
 from homeassistant.core import HomeAssistant
 from homeassistant.data_entry_flow import FlowResultType
@@ -24,9 +26,17 @@ from homeassistant.helpers.network import NoURLAvailableError, get_url
 from homeassistant.helpers.translation import async_get_translations
 
 from .adb import steps
-from .adb.apk import async_get_releases, async_latest_release
+from .adb.apk import AppRelease, async_get_releases, async_latest_release
 from .adb.baseline import async_get_baseline_store
-from .adb.manager import AdbError, ProgressCallback, async_create_adb_manager
+from .adb.manager import AdbError, AdbManager, ProgressCallback, async_create_adb_manager
+from .adb.system_install import (
+    LATEST,
+    SAFE_FALLBACK,
+    SystemInstaller,
+    async_archive_index,
+    async_firmware_info,
+    ensure_idle,
+)
 from .api import (
     DEFAULT_PORT,
     Hello,
@@ -69,6 +79,27 @@ class ProvisionOptions:
     dashboard_url: str | None = None
     adb_port: int = steps.ADB_PORT
     app_port: int = DEFAULT_PORT
+    system_install: bool = True
+    """Install as a system app (older models) or as root via the firmware update path (newer models).
+
+    Falls back to a plain app install where neither works (see adb/system.py)."""
+    device_owner: bool = False
+    """Newer models: make Shelly Elevate the device owner instead of the stock app (opt in, like install.py)."""
+    allow_firmware_update: bool = False
+    """Newer models: the run may update the Shelly firmware when the display is behind Shelly's current one."""
+    firmware_version: str | None = None
+    """Newer models: a pinned archive version for the root route, None for Shelly's current firmware."""
+
+
+@dataclass
+class UpgradeOptions:
+    """Move an installed display to the system install."""
+
+    entry_id: str
+    device_owner: bool = False
+    allow_firmware_update: bool = False
+    firmware_version: str | None = None
+    adb_port: int = steps.ADB_PORT
 
 
 async def _wait_for_app(hass: HomeAssistant, host: str, port: int) -> Hello:
@@ -86,6 +117,7 @@ async def _wait_for_app(hass: HomeAssistant, host: str, port: int) -> Hello:
 
 async def async_provision(hass: HomeAssistant, options: ProvisionOptions, progress: ProgressCallback) -> dict[str, Any]:
     """Install the app over ADB, hand it a token and settings, and add it to HA."""
+    ensure_idle(options.host)
     adb = await async_create_adb_manager(hass, options.host, options.adb_port)
 
     progress("adb_connect", {"status": "running", "command": f"connect {options.host}:{options.adb_port}"})
@@ -120,7 +152,22 @@ async def async_provision(hass: HomeAssistant, options: ProvisionOptions, progre
             release = await async_latest_release(hass, options.channel)
             if release is None:
                 raise HomeAssistantError(translation_domain=DOMAIN, translation_key="no_release")
-        await adb.async_install_app(release, progress=progress, disable_stock=options.disable_stock, sdk=platform.sdk)
+        installed = False
+        if options.system_install:
+            installed = await _async_system_install(
+                hass,
+                adb,
+                release,
+                progress,
+                disable_stock=options.disable_stock,
+                device_owner=options.device_owner,
+                allow_firmware_update=options.allow_firmware_update,
+                firmware_version=options.firmware_version,
+            )
+        if not installed:
+            await adb.async_install_app(
+                release, progress=progress, disable_stock=options.disable_stock, sdk=platform.sdk
+            )
     else:
         await adb.async_run_steps(
             steps.post_install_commands(sdk=platform.sdk, disable_stock=options.disable_stock), progress
@@ -214,6 +261,136 @@ async def async_provision(hass: HomeAssistant, options: ProvisionOptions, progre
         "legacy": hello.legacy,
         "name": hello.name,
     }
+
+
+async def _async_system_install(
+    hass: HomeAssistant,
+    adb: AdbManager,
+    release: AppRelease,
+    progress: ProgressCallback,
+    *,
+    disable_stock: bool,
+    device_owner: bool,
+    allow_firmware_update: bool,
+    firmware_version: str | None = None,
+    require: bool = False,
+) -> bool:
+    """System install of `release`; False when the caller should install the plain way instead.
+
+    Without `require` that is also the case when the system install stopped before it changed anything
+    (SAFE_FALLBACK). The older models get the stock app disabled when another app is the home app
+    (Ultra Small Launcher); the home app itself is never changed.
+    """
+    installer = SystemInstaller(hass, adb, progress)
+    route = await installer.async_route()
+    if route.method is None:
+        if require:
+            raise AdbError(translation_domain=DOMAIN, translation_key="system_install_unavailable")
+        progress("system_install", {"status": "failed", "error": "This display takes no system install"})
+        return False
+    apk = await adb.async_download_app(release, progress)
+    try:
+        await installer.async_install(
+            route,
+            apk,
+            device_owner=device_owner,
+            allow_firmware_update=allow_firmware_update,
+            firmware_version=firmware_version,
+        )
+    except AdbError as err:
+        if require or err.translation_key not in SAFE_FALLBACK:
+            raise
+        progress(
+            "system_install",
+            {
+                "status": "failed",
+                "error": str(err),
+                "reason": err.translation_key,
+                # the stock update check still waits and refuses the next system install until a restart
+                "reboot_needed": err.translation_key == "swap_missed",
+            },
+        )
+        return False
+    disable = disable_stock or (route.method == "gen1" and route.other_home)
+    await adb.async_run_steps(steps.post_install_commands(sdk=route.sdk, disable_stock=disable), progress)
+    return True
+
+
+async def async_firmware_options(hass: HomeAssistant) -> dict[str, Any]:
+    """The firmware the install can use: Shelly's current one and every archived version."""
+    # each source on its own: the archive only adds pinned versions
+    versions: list[str] = []
+    with contextlib.suppress(AdbError):
+        versions = [info.version for info in await async_archive_index(hass)]
+    latest: str | None = None
+    with contextlib.suppress(AdbError):
+        latest = (await async_firmware_info(hass)).version
+    return {"latest": latest, "default": LATEST, "versions": versions}
+
+
+async def async_upgrade_check(hass: HomeAssistant, entry_id: str, adb_port: int = steps.ADB_PORT) -> dict[str, Any]:
+    """Read-only: which system install a configured display would take and whether it has it already."""
+    host = _entry_host(hass, entry_id)
+    adb = await async_create_adb_manager(hass, host, adb_port)
+    route = await SystemInstaller(hass, adb).async_route()
+    return {"host": host, "route": route.as_dict()}
+
+
+async def async_upgrade(hass: HomeAssistant, options: UpgradeOptions, progress: ProgressCallback) -> dict[str, Any]:
+    """Move an installed and paired display to the system install.
+
+    The app keeps its data (pairing, settings), so nothing is provisioned again. The installed app
+    version is installed again; a version that is not a release is refused.
+    """
+    host = _entry_host(hass, options.entry_id)
+    ensure_idle(host)
+    entry = hass.config_entries.async_get_entry(options.entry_id)
+    adb = await async_create_adb_manager(hass, host, options.adb_port)
+    progress("adb_connect", {"status": "running", "command": f"connect {host}:{options.adb_port}"})
+    try:
+        await adb.async_shell("true", auth_timeout=60)
+    except AdbError as err:
+        progress("adb_connect", {"status": "failed", "error": str(err)})
+        raise
+    progress("adb_connect", {"status": "done"})
+
+    installed_version = None
+    if entry is not None and entry.state is ConfigEntryState.LOADED:
+        installed_version = entry.runtime_data.info.fw_version
+    release = next((r for r in await async_get_releases(hass) if r.version == installed_version), None)
+    if release is None:
+        # another version would change the app under its data so the user decides that first
+        raise HomeAssistantError(
+            translation_domain=DOMAIN,
+            translation_key="upgrade_version_unknown",
+            translation_placeholders={"version": installed_version or "?"},
+        )
+    await _async_system_install(
+        hass,
+        adb,
+        release,
+        progress,
+        disable_stock=False,
+        device_owner=options.device_owner,
+        allow_firmware_update=options.allow_firmware_update,
+        firmware_version=options.firmware_version,
+        require=True,
+    )
+
+    progress("wait_app", {"status": "running"})
+    port = int(entry.data.get(CONF_PORT, DEFAULT_PORT)) if entry is not None else DEFAULT_PORT
+    hello = await _wait_for_app(hass, host, port)
+    progress("wait_app", {"status": "done", "legacy": hello.legacy, "version": hello.fw_version})
+    return {"entry_id": options.entry_id, "name": entry.title if entry else None, "version": release.version}
+
+
+def _entry_host(hass: HomeAssistant, entry_id: str) -> str:
+    entry = hass.config_entries.async_get_entry(entry_id)
+    if entry is None or entry.domain != DOMAIN or not entry.data.get(CONF_HOST):
+        raise HomeAssistantError(
+            translation_domain=DOMAIN, translation_key="device_not_found", translation_placeholders={"device": entry_id}
+        )
+    return str(entry.data[CONF_HOST])
 
 
 async def _wait_for_token(

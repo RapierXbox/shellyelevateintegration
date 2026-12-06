@@ -239,3 +239,11 @@ revert_display:
       default: false
       selector:
         boolean:
+    allow_firmware_update:
+      default: false
+      selector:
+        boolean:
+    firmware_version:
+      example: "2.8.5"
+      selector:
+        text:

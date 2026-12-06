@@ -146,6 +146,7 @@ REVERT_OUTPUT = (
     "wiki_launcher=package:/data/app/l.l/base.apk\n"
     "wifi_by_app=2\n"
     "leftover_apk=/data/local/tmp/shellyelevate.apk\n"
+    "stock_version=2.8.5-b566114e7\n"
 )
 
 
@@ -157,9 +158,12 @@ def test_parse_revert_check() -> None:
     assert check.stock_home == "cloud.shelly.stargate/.MainActivity"
     assert check.legacy_v1 and check.wiki_launcher and check.wifi_by_app and check.leftover_apk
     assert check.as_dict()["wifi_by_app"] is True
+    # the owner restore defaults to the firmware the display runs
+    assert check.as_dict()["stock_version"] == "2.8.5-b566114e7"
 
     clean = steps.parse_revert_check("app=\nstock=package:/x\nstock_home=garbage\nwifi_by_app=x\n")
     assert not clean.app_installed and clean.stock_home is None and not clean.wifi_by_app
+    assert clean.stock_version is None
     assert steps.parse_revert_check("app=package:/system/priv-app/x.apk\n").priv_app
 
 
@@ -201,3 +205,25 @@ def test_disable_adb_commands() -> None:
     rooted = steps.disable_adb_commands(KEY, root=True)
     assert _ids(rooted) == ["adb_key", "adb_tcp", "adb_wifi", "dev_settings", "adb_enabled"]
     assert _ids(steps.disable_adb_commands(KEY, root=False))[0] == "adb_tcp"
+
+
+def test_revert_commands_shell_root() -> None:
+    """With adbd as root the root steps run without su."""
+    check = steps.parse_revert_check(
+        "app=package:/data/app/x\nstock=package:/system/app/Stargate.apk\nstock_disabled=1\nstock_state=enabled=2\n"
+        "priv_app=/system/priv-app/ShellyElevateV2\ndebuggable=1\nowner=1\n"
+    )
+    assert check.debuggable
+    assert check.device_owner
+    assert not check.active_admin
+    admin_only = steps.parse_revert_check("app=package:/data/app/x\nadmin=1\n")
+    assert admin_only.active_admin and not admin_only.device_owner
+    assert admin_only.needs_owner_restore
+    assert not steps.parse_revert_check("app=package:/data/app/x\n").needs_owner_restore
+    commands = dict(steps.revert_commands(check, root=False, shell_root=True))
+    assert commands["enable_stock"] == "pm enable cloud.shelly.stargate"
+    assert commands["remove_system_copy"].startswith("mount -o rw,remount")
+    assert "/cache/update.zip" in commands["cleanup"]
+    assert "hide_system_copy" not in commands
+    plain = dict(steps.revert_commands(check, root=False))
+    assert "hide_system_copy" in plain

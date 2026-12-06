@@ -24,7 +24,15 @@ from .api.app_schema import APP_RULES, app_schema
 from .const import DOMAIN, SIGNAL_SETTINGS_CHANGED, SIGNAL_SPEAKER, is_panel_entry
 from .device import ShellyElevateIntegrationConfigEntry, ShellyElevateIntegrationDevice
 from .ha_login import async_get_ha_login_manager
-from .installer import ProvisionOptions, async_provision, default_dashboard_url
+from .installer import (
+    ProvisionOptions,
+    UpgradeOptions,
+    async_firmware_options,
+    async_provision,
+    async_upgrade,
+    async_upgrade_check,
+    default_dashboard_url,
+)
 from .revert import RevertOptions, async_revert, async_revert_check
 from .services import (
     async_apply_profile,
@@ -657,6 +665,10 @@ async def ws_installer_info(hass: HomeAssistant, connection: ActiveConnection, m
         vol.Optional("disable_stock", default=False): bool,
         vol.Optional("profile_id"): vol.Any(str, None),
         vol.Optional("dashboard_url"): vol.Any(str, None),
+        vol.Optional("system_install", default=True): bool,
+        vol.Optional("device_owner", default=False): bool,
+        vol.Optional("allow_firmware_update", default=False): bool,
+        vol.Optional("firmware_version", default=None): vol.Any(None, str),
     }
 )
 @require_admin
@@ -672,6 +684,10 @@ async def ws_provision(hass: HomeAssistant, connection: ActiveConnection, msg: d
         disable_stock=msg["disable_stock"],
         profile_id=msg.get("profile_id"),
         dashboard_url=msg.get("dashboard_url"),
+        system_install=msg["system_install"],
+        device_owner=msg["device_owner"],
+        allow_firmware_update=msg["allow_firmware_update"],
+        firmware_version=msg["firmware_version"],
     )
 
     def send(event: dict[str, Any]) -> None:
@@ -688,6 +704,56 @@ async def ws_provision(hass: HomeAssistant, connection: ActiveConnection, msg: d
             send({"type": "done", **result})
 
     task = hass.async_create_background_task(run(), f"{DOMAIN} provision {options.host}")
+    connection.subscriptions[msg_id] = task.cancel
+    connection.send_result(msg_id)
+
+
+@_cmd({vol.Required("type"): f"{DOMAIN}/installer/upgrade_check", vol.Required("entry_id"): str})
+async def ws_upgrade_check(hass: HomeAssistant, connection: ActiveConnection, msg: dict[str, Any]) -> dict[str, Any]:
+    """Read-only: which system install a configured display would take."""
+    return await async_upgrade_check(hass, msg["entry_id"])
+
+
+@_cmd({vol.Required("type"): f"{DOMAIN}/installer/firmware_options"})
+async def ws_firmware_options(hass: HomeAssistant, connection: ActiveConnection, msg: dict[str, Any]) -> dict[str, Any]:
+    """Read-only: the firmware the newer-model install can use (Shelly's current one and the archive)."""
+    result: dict[str, Any] = await async_firmware_options(hass)
+    return result
+
+
+@_command(
+    {
+        vol.Required("type"): f"{DOMAIN}/installer/upgrade",
+        vol.Required("entry_id"): str,
+        vol.Optional("device_owner", default=False): bool,
+        vol.Optional("allow_firmware_update", default=False): bool,
+        vol.Optional("firmware_version", default=None): vol.Any(None, str),
+    }
+)
+@require_admin
+@async_response
+async def ws_upgrade(hass: HomeAssistant, connection: ActiveConnection, msg: dict[str, Any]) -> None:
+    """Move an installed display to the system install (subscription with progress events)."""
+    msg_id = msg["id"]
+    options = UpgradeOptions(
+        entry_id=msg["entry_id"],
+        device_owner=msg["device_owner"],
+        allow_firmware_update=msg["allow_firmware_update"],
+        firmware_version=msg["firmware_version"],
+    )
+
+    def send(event: dict[str, Any]) -> None:
+        connection.send_message(event_message(msg_id, event))
+
+    async def run() -> None:
+        try:
+            result = await async_upgrade(hass, options, lambda step, data: send({"type": "step", "step": step, **data}))
+        except Exception as err:
+            send({"type": "error", "error": str(err)})
+        else:
+            send({"type": "done", **result})
+
+    task = hass.async_create_background_task(run(), f"{DOMAIN} upgrade {options.entry_id}")
     connection.subscriptions[msg_id] = task.cancel
     connection.send_result(msg_id)
 
@@ -710,6 +776,8 @@ async def ws_revert_check(hass: HomeAssistant, connection: ActiveConnection, msg
         vol.Optional("disable_adb", default=False): bool,
         vol.Optional("remove_wiki_launcher", default=True): bool,
         vol.Optional("accept_wifi_loss", default=False): bool,
+        vol.Optional("allow_firmware_update", default=False): bool,
+        vol.Optional("firmware_version", default=None): vol.Any(None, str),
     }
 )
 @require_admin
@@ -724,6 +792,8 @@ async def ws_revert(hass: HomeAssistant, connection: ActiveConnection, msg: dict
         disable_adb=msg["disable_adb"],
         remove_wiki_launcher=msg["remove_wiki_launcher"],
         accept_wifi_loss=msg["accept_wifi_loss"],
+        allow_firmware_update=msg["allow_firmware_update"],
+        firmware_version=msg["firmware_version"],
     )
 
     def send(event: dict[str, Any]) -> None:
@@ -774,6 +844,9 @@ def async_setup_websocket(hass: HomeAssistant) -> None:
         ws_profiles_apply,
         ws_installer_info,
         ws_provision,
+        ws_upgrade_check,
+        ws_firmware_options,
+        ws_upgrade,
         ws_revert_check,
         ws_revert,
     ):

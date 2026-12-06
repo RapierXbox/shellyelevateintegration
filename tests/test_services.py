@@ -198,6 +198,38 @@ async def test_adb_actions(
     assert err.value.translation_key == "version_not_found"
 
 
+@pytest.mark.parametrize(
+    ("service", "data"),
+    [("adb_shell", {"command": "id"}), ("install_app", {}), ("install_apk", {"path": "apps/app.apk"})],
+)
+async def test_adb_actions_during_system_install(
+    hass: HomeAssistant,
+    display: FakeDisplay,
+    adb: MagicMock,
+    mock_config_entry: MockConfigEntry,
+    service: str,
+    data: dict[str, Any],
+) -> None:
+    """No other ADB work while a system install runs on the display: it would cut the root payload."""
+    from custom_components.shellyelevateintegration.adb import system_install
+
+    from .conftest import setup_entry
+
+    await setup_entry(hass, mock_config_entry)
+    device_id = _device_id(hass, mock_config_entry)
+    adb.async_install_apk = AsyncMock()
+    system_install._RUNNING.add(HOST)
+    try:
+        with pytest.raises(HomeAssistantError) as err:
+            await _call(hass, service, {ATTR_DEVICE_ID: device_id, **data})
+    finally:
+        system_install._RUNNING.discard(HOST)
+    assert err.value.translation_key == "system_install_running"
+    adb.async_shell.assert_not_awaited()
+    adb.async_install_app.assert_not_awaited()
+    adb.async_install_apk.assert_not_awaited()
+
+
 async def test_revert_display(hass: HomeAssistant, init_integration: MockConfigEntry) -> None:
     """The revert action passes its options on."""
     revert = AsyncMock(return_value={"remaining": [], "entry_removed": False, "adb_disabled": False, "warnings": []})
@@ -210,7 +242,23 @@ async def test_revert_display(hass: HomeAssistant, init_integration: MockConfigE
     assert options == RevertOptions(
         host=HOST, remove_entry=True, reboot=False, disable_adb=False, accept_wifi_loss=False
     )
+    # no firmware given: the revert picks the one the display runs when it is archived
+    assert options.firmware_version is None
     revert.await_args.args[2]("step", {})
+
+    with patch("custom_components.shellyelevateintegration.services.async_revert", revert):
+        await _call(
+            hass,
+            "revert_display",
+            {
+                ATTR_DEVICE_ID: _device_id(hass, init_integration),
+                "allow_firmware_update": True,
+                "firmware_version": "2.8.2",
+            },
+        )
+    options = revert.await_args.args[1]
+    assert options.allow_firmware_update is True
+    assert options.firmware_version == "2.8.2"
 
 
 async def test_unknown_devices(hass: HomeAssistant, init_integration: MockConfigEntry) -> None:

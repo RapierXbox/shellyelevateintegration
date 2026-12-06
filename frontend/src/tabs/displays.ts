@@ -12,6 +12,7 @@ import {
   mdiPackageVariantClosedRemove,
   mdiPlus,
   mdiRestart,
+  mdiShieldCheckOutline,
   mdiSleep,
   mdiTune,
   mdiWeb,
@@ -34,6 +35,7 @@ import {
   confirmDialog,
   define,
   openRevert,
+  openUpgrade,
   openTab,
   plural,
   refreshDevices,
@@ -308,6 +310,7 @@ export class SeDisplaysTab extends LitElement {
     if (value === "device" && d.device_id) navigate(`/config/devices/device/${d.device_id}`);
     else if (value === "settings" || value === "backups") openTab(this, value, d.entry_id);
     else if (value === "revert" && d.host) openRevert(this, { host: d.host, entryId: d.entry_id, name: d.name });
+    else if (value === "upgrade" && d.host) openUpgrade(this, { host: d.host, entryId: d.entry_id, name: d.name });
   }
 
   // ------------------------------------------------------------------ rendering
@@ -346,6 +349,10 @@ export class SeDisplaysTab extends LitElement {
         <ha-dropdown-item value="device" .disabled=${!d.device_id}>
           <ha-svg-icon slot="icon" .path=${mdiOpenInNew}></ha-svg-icon>
           Device page
+        </ha-dropdown-item>
+        <ha-dropdown-item value="upgrade" .disabled=${!d.host || !!d.legacy}>
+          <ha-svg-icon slot="icon" .path=${mdiShieldCheckOutline}></ha-svg-icon>
+          Move to system install…
         </ha-dropdown-item>
         <wa-divider></wa-divider>
         <ha-dropdown-item value="revert" variant="danger" .disabled=${!d.host}>
