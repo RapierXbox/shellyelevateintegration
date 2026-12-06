@@ -10,7 +10,7 @@ from ..api.legacy_schema import LEGACY_SCHEMA
 
 # Keys that identify a single display and must never be copied to another one, even when
 # the schema does not say so (older app versions).
-ALWAYS_PER_DEVICE = frozenset({"mqttDeviceId", "bluetoothProxyName", "device", "settingEverShown", "displayName"})
+ALWAYS_PER_DEVICE = frozenset({"mqttDeviceId", "bluetoothProxyName", "device", "settingEverShown", "deviceName"})
 ALWAYS_SECRET = frozenset({"mqttPassword", "voiceAssistantToken"})
 # settings that hold the name of an uploaded file (the file itself goes through settings.file)
 APP_FILE_KEYS = frozenset(rule["key"] for rule in APP_RULES if rule.get("accept"))

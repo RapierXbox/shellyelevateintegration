@@ -6,6 +6,7 @@ the display's own sensor unless another temperature sensor is selected in the op
 
 from __future__ import annotations
 
+import asyncio
 from dataclasses import dataclass
 from datetime import datetime, timedelta
 import logging
@@ -112,6 +113,10 @@ class ShellyElevateIntegrationThermostat(ShellyElevateIntegrationEntity, Climate
         self._attr_target_temperature = DEFAULT_TARGET
         self._external_temp: float | None = None
         self._last_switch: datetime | None = None
+        # relay off command of the failsafe while the temperature is missing
+        self._failsafe_task: asyncio.Task[None] | None = None
+        # the relay reported off after the failsafe so it is done until the next reading
+        self._failsafe_off = False
         self._cancel_retry: Any = None
 
     # ---------------------------------------------------------------- lifecycle
@@ -245,8 +250,13 @@ class ShellyElevateIntegrationThermostat(ShellyElevateIntegrationEntity, Climate
             # Off means hands off: the relay stays usable as a normal switch.
             return
         temp, target = self.current_temperature, self._attr_target_temperature
-        if temp is None or target is None:
+        if temp is None:
+            self._failsafe()
             return
+        self._failsafe_task = None
+        self._failsafe_off = False
+        # only ever set from a float
+        assert target is not None
         if self._active_mode == HVACMode.HEAT:
             want = True if temp <= target - self._tolerance else False if temp >= target + self._tolerance else None
         else:
@@ -263,12 +273,34 @@ class ShellyElevateIntegrationThermostat(ShellyElevateIntegrationEntity, Climate
         self._switch(want)
 
     @callback
+    def _failsafe(self) -> None:
+        # without a reading the relay must not keep heating or cooling
+        # it is switched off ignoring the minimum cycle and every update retries until it reports off
+        if self._failsafe_off:
+            return
+        if not self._relay_on:
+            # done only when the failsafe itself switched it off
+            self._failsafe_off = self._failsafe_task is not None
+            return
+        if self._failsafe_task is not None and not self._failsafe_task.done():
+            return
+        if self._failsafe_task is None:
+            _LOGGER.warning(
+                "%s: no temperature from %s, switching relay %s off",
+                self.device.entry.title,
+                self._sensor or "the display",
+                self._relay + 1,
+            )
+        self._cancel_pending_retry()
+        self._failsafe_task = self._switch(False)
+
+    @callback
     def _retry(self, _now: datetime) -> None:
         self._cancel_retry = None
         self._control()
 
     @callback
-    def _switch(self, on: bool) -> None:
+    def _switch(self, on: bool) -> asyncio.Task[None]:
         self._last_switch = dt_util.utcnow()
 
         async def _run() -> None:
@@ -277,4 +309,4 @@ class ShellyElevateIntegrationThermostat(ShellyElevateIntegrationEntity, Climate
             except Exception:
                 _LOGGER.warning("%s: could not switch relay %s", self.device.entry.title, self._relay + 1)
 
-        self.device.entry.async_create_background_task(self.hass, _run(), f"thermostat relay {self._relay}")
+        return self.device.entry.async_create_background_task(self.hass, _run(), f"thermostat relay {self._relay}")

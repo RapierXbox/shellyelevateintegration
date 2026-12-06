@@ -28,3 +28,19 @@ jobs:
       # the config flow needs full coverage (config-flow-test-coverage of the quality scale)
       - name: Config flow coverage
         run: coverage report --include="*/config_flow.py" --fail-under=100
+      # test-coverage of the quality scale needs every module above 95 % not just the total
+      - name: Coverage per module
+        run: |
+          coverage json -q -o coverage.json
+          python - <<'EOF'
+          import json
+          import sys
+
+          files = json.load(open("coverage.json"))["files"]
+          low = {name: data["summary"]["percent_covered"] for name, data in files.items()}
+          low = {name: pct for name, pct in low.items() if pct <= 95}
+          for name, pct in sorted(low.items()):
+              print(f"::error file={name}::{name} is at {pct:.1f} % coverage, every module needs more than 95 %")
+          print(f"{len(files)} modules checked, {len(low)} at or below 95 %")
+          sys.exit(1 if low else 0)
+          EOF

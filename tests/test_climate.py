@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 from datetime import timedelta
 from typing import Any
 
@@ -138,6 +139,121 @@ async def test_external_sensor(hass: HomeAssistant, display: FakeDisplay, mock_c
     hass.states.async_set(SENSOR, "10", {ATTR_UNIT_OF_MEASUREMENT: "°C"})
     await hass.async_block_till_done()
     assert _relay_commands(display) == []
+
+
+async def test_sensor_lost_switches_off(
+    hass: HomeAssistant, display: FakeDisplay, mock_config_entry: MockConfigEntry, freezer: FrozenDateTimeFactory
+) -> None:
+    """A running relay is switched off once when the temperature goes missing, ignoring the minimum cycle."""
+    hass.states.async_set(SENSOR, "18.0", {ATTR_UNIT_OF_MEASUREMENT: "°C"})
+    climate = await _setup(hass, mock_config_entry, **{OPT_THERMOSTAT_SENSOR: SENSOR, OPT_THERMOSTAT_MIN_CYCLE: 300})
+    await _call(hass, "set_temperature", climate, **{ATTR_TEMPERATURE: 21, ATTR_HVAC_MODE: HVACMode.HEAT})
+    display.client.push_state({"relay.0": True})
+    await hass.async_block_till_done()
+    assert _relay_commands(display) == [True]
+
+    hass.states.async_set(SENSOR, "unavailable", {})
+    await hass.async_block_till_done()
+    assert _relay_commands(display) == [True, False]
+    # once the relay reports off the failsafe is done while the reading stays missing
+    display.client.push_state({"relay.0": False})
+    hass.states.async_set(SENSOR, "unknown", {})
+    await hass.async_block_till_done()
+    assert _relay_commands(display) == [True, False]
+    # a relay switched on by hand afterwards is left alone
+    display.client.push_state({"relay.0": True})
+    await hass.async_block_till_done()
+    assert _relay_commands(display) == [True, False]
+
+    # regulation resumes with the next reading, after the minimum cycle
+    display.client.push_state({"relay.0": False})
+    hass.states.async_set(SENSOR, "18.0", {ATTR_UNIT_OF_MEASUREMENT: "°C"})
+    await hass.async_block_till_done()
+    assert _relay_commands(display) == [True, False]
+    freezer.tick(timedelta(seconds=301))
+    async_fire_time_changed(hass)
+    await hass.async_block_till_done()
+    assert _relay_commands(display) == [True, False, True]
+
+
+async def test_sensor_lost_retries_until_off(
+    hass: HomeAssistant, display: FakeDisplay, mock_config_entry: MockConfigEntry, caplog: pytest.LogCaptureFixture
+) -> None:
+    """The failsafe tries again on every update until the relay reports off, also within the minimum cycle."""
+    hass.states.async_set(SENSOR, "18.0", {ATTR_UNIT_OF_MEASUREMENT: "°C"})
+    climate = await _setup(hass, mock_config_entry, **{OPT_THERMOSTAT_SENSOR: SENSOR, OPT_THERMOSTAT_MIN_CYCLE: 300})
+    await _call(hass, "set_temperature", climate, **{ATTR_TEMPERATURE: 21, ATTR_HVAC_MODE: HVACMode.HEAT})
+    display.client.push_state({"relay.0": True})
+    await hass.async_block_till_done()
+
+    display.command_errors["relay.set"] = ShellyElevateIntegrationCommandError("busy")
+    hass.states.async_set(SENSOR, "unavailable", {})
+    await hass.async_block_till_done()
+    assert _relay_commands(display) == [True, False]
+    assert "could not switch relay 1" in caplog.text
+
+    # the command failed: the next update tries again
+    del display.command_errors["relay.set"]
+    hass.states.async_set(SENSOR, "unknown", {})
+    await hass.async_block_till_done()
+    assert _relay_commands(display) == [True, False, False]
+    # the relay still reports on: the next update tries again
+    hass.states.async_set(SENSOR, "unavailable", {})
+    await hass.async_block_till_done()
+    assert _relay_commands(display) == [True, False, False, False]
+
+    display.client.push_state({"relay.0": False})
+    hass.states.async_set(SENSOR, "unknown", {})
+    await hass.async_block_till_done()
+    assert _relay_commands(display) == [True, False, False, False]
+    # warned once per lost reading, not on every retry
+    assert caplog.text.count("no temperature from") == 1
+
+
+async def test_sensor_lost_one_command_at_a_time(
+    hass: HomeAssistant, display: FakeDisplay, mock_config_entry: MockConfigEntry
+) -> None:
+    """Updates while the off command is still on its way do not send another one."""
+    hass.states.async_set(SENSOR, "18.0", {ATTR_UNIT_OF_MEASUREMENT: "°C"})
+    climate = await _setup(hass, mock_config_entry, **{OPT_THERMOSTAT_SENSOR: SENSOR})
+    await _call(hass, "set_temperature", climate, **{ATTR_TEMPERATURE: 21, ATTR_HVAC_MODE: HVACMode.HEAT})
+    display.client.push_state({"relay.0": True})
+    await hass.async_block_till_done()
+
+    answer = asyncio.Event()
+    sent: list[bool] = []
+    command = display.client.command
+
+    async def slow(action: str, /, **params: Any) -> dict[str, Any]:
+        if action == "relay.set":
+            sent.append(params["on"])
+            await answer.wait()
+        return await command(action, **params)
+
+    display.client.command = slow  # type: ignore[method-assign]
+    for value in ("unavailable", "unknown", "unavailable"):
+        hass.states.async_set(SENSOR, value, {})
+        await asyncio.sleep(0)
+    assert sent == [False]
+    answer.set()
+    await hass.async_block_till_done()
+    display.client.push_state({"relay.0": False})
+    hass.states.async_set(SENSOR, "unknown", {})
+    await hass.async_block_till_done()
+    assert sent == [False]
+
+
+async def test_display_temperature_lost(
+    hass: HomeAssistant, display: FakeDisplay, mock_config_entry: MockConfigEntry
+) -> None:
+    """The display's own sensor going missing switches the relay off too."""
+    climate = await _setup(hass, mock_config_entry)
+    await _call(hass, "set_temperature", climate, **{ATTR_TEMPERATURE: 25, ATTR_HVAC_MODE: HVACMode.HEAT})
+    display.client.push_state({"relay.0": True})
+    await hass.async_block_till_done()
+    display.client.push_state({"temperature": None})
+    await hass.async_block_till_done()
+    assert _relay_commands(display) == [True, False]
 
 
 async def test_min_cycle(

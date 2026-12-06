@@ -25,6 +25,7 @@ from custom_components.shellyelevateintegration.api import (
     ShellyElevateIntegrationCommandError,
 )
 from custom_components.shellyelevateintegration.assist_satellite import (
+    TIMER_SILENCED,
     ShellyElevateIntegrationAssistSatellite,
 )
 
@@ -369,3 +370,84 @@ async def test_no_satellite_without_voice(
     display.settings["haVoiceEnabled"] = False
     await setup_entry(hass, mock_config_entry)
     assert hass.states.async_entity_ids("assist_satellite") == []
+
+
+async def test_follow_up_fails(hass: HomeAssistant, voice_display: FakeDisplay) -> None:
+    """A display that cannot listen again stays quiet after the reply and closes the new audio stream."""
+    satellite = _satellite(hass)
+    voice_display.command_errors["voice.start"] = ShellyElevateIntegrationCommandError("busy")
+    with patch.object(ShellyElevateIntegrationAssistSatellite, "async_accept_pipeline_from_satellite"):
+        satellite.on_pipeline_event(_intent_end(True))
+        voice_display.client.push({"type": "voice.tts_finished"})
+        await hass.async_block_till_done()
+        await _settle()
+    assert ("voice.start", {"start_conversation": True}) in voice_display.commands
+    assert satellite._audio_queue is None
+
+
+def _timer(name: str | None) -> SimpleNamespace:
+    return SimpleNamespace(id="t1", name=name, seconds=300, seconds_left=0, is_active=False)
+
+
+class _Prompts:
+    """Stands in for the pipeline and records the extra prompt each run was started with."""
+
+    def __init__(self) -> None:
+        self.prompts: list[str | None] = []
+
+        async def accept(satellite: Any, stream: AsyncIterable[bytes], **kwargs: Any) -> None:
+            self.prompts.append(satellite._extra_system_prompt)
+            satellite._extra_system_prompt = None
+
+        self.fn = accept
+
+
+async def test_timer_finished(hass: HomeAssistant, voice_display: FakeDisplay) -> None:
+    """A finished timer is announced and a wake word while it rings tells the agent the alarm is silenced."""
+    satellite = _satellite(hass)
+    pipeline = _Prompts()
+    with (
+        patch.object(ShellyElevateIntegrationAssistSatellite, "async_internal_announce") as announce,
+        patch.object(ShellyElevateIntegrationAssistSatellite, "async_accept_pipeline_from_satellite", pipeline.fn),
+    ):
+        satellite._on_timer(TimerEventType.FINISHED, _timer("Pasta"))
+        await hass.async_block_till_done()
+        announce.assert_awaited_once_with(message="Timer done: Pasta.", preannounce=False)
+        assert voice_display.commands[-1][1]["event"] == "finished"
+
+        # every wake word in the ring window gets it, the first one may have been misheard
+        for _ in range(2):
+            voice_display.client.push({"type": "voice.wake"})
+            await _settle()
+        silenced = TIMER_SILENCED.format(timer='The "Pasta" timer', ago=0)
+        assert pipeline.prompts == [silenced, silenced]
+
+        # after the ring window the timer is forgotten
+        with patch(f"{SATELLITE}.RING_SECONDS", -1):
+            voice_display.client.push({"type": "voice.wake"})
+            await _settle()
+        voice_display.client.push({"type": "voice.wake"})
+        await _settle()
+        assert pipeline.prompts[2:] == [None, None]
+
+        # an unnamed timer, next to a prompt start_conversation set
+        satellite._on_timer(TimerEventType.FINISHED, _timer(None))
+        await hass.async_block_till_done()
+        assert announce.await_args.kwargs["message"] == "Your timer is done."
+        satellite._extra_system_prompt = "Ask about dinner."
+        voice_display.client.push({"type": "voice.wake"})
+        await _settle()
+        assert pipeline.prompts[4] == "Ask about dinner.\n" + TIMER_SILENCED.format(timer="A timer", ago=0)
+
+
+async def test_timer_announcement_fails(hass: HomeAssistant, voice_display: FakeDisplay) -> None:
+    """A busy satellite only misses the announcement, the timer update still reaches the display."""
+    with patch.object(
+        ShellyElevateIntegrationAssistSatellite,
+        "async_internal_announce",
+        side_effect=HomeAssistantError("busy"),
+    ) as announce:
+        _satellite(hass)._on_timer(TimerEventType.FINISHED, _timer("Tea"))
+        await hass.async_block_till_done()
+    announce.assert_awaited_once()
+    assert voice_display.commands[-1][0] == "timer.update"

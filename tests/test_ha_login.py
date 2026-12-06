@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from datetime import timedelta
 from typing import Any
+from unittest.mock import patch
 
 from freezegun.api import FrozenDateTimeFactory
 from homeassistant.auth.models import User
@@ -12,7 +13,10 @@ import pytest
 from pytest_homeassistant_custom_component.common import MockConfigEntry, async_fire_time_changed
 from pytest_homeassistant_custom_component.typing import WebSocketGenerator
 
-from custom_components.shellyelevateintegration.api import ShellyElevateIntegrationConnectionError
+from custom_components.shellyelevateintegration.api import (
+    ShellyElevateIntegrationCommandError,
+    ShellyElevateIntegrationConnectionError,
+)
 from custom_components.shellyelevateintegration.const import (
     CONF_HA_LOGIN_TOKEN,
     DOMAIN,
@@ -338,3 +342,108 @@ async def test_remove_entry_revokes_the_token(
     await hass.async_block_till_done()
     assert hass.auth.async_get_refresh_token(token.id) is None
     assert await hass.auth.async_get_user(token.user.id) is not None
+
+
+async def test_login_kept(hass: HomeAssistant, login_display: FakeDisplay, mock_config_entry: MockConfigEntry) -> None:
+    """A display that still holds a working login for the right user keeps its token."""
+    await setup_entry(hass, mock_config_entry)
+    token = _token(hass, mock_config_entry)
+    assert token is not None
+    sets = len(login_display.login_commands)
+    assert await mock_config_entry.runtime_data.ha_login.async_check(force=True) == "ok"
+    assert _token(hass, mock_config_entry) == token
+    assert [action for action, _ in login_display.login_commands[sets:]] == ["ha_login.status"]
+
+
+async def test_display_away(
+    hass: HomeAssistant, login_display: FakeDisplay, mock_config_entry: MockConfigEntry
+) -> None:
+    """Nothing is checked while the display is away; it is checked again when it comes back."""
+    login_display.settings["webviewUrl"] = ""
+    await setup_entry(hass, mock_config_entry)
+    login = mock_config_entry.runtime_data.ha_login
+    assert login.status == "no_dashboard"
+    login_display.client.set_available(False)
+    await hass.async_block_till_done()
+    login_display.settings["webviewUrl"] = f"{ORIGIN}/lovelace/0"
+    sent = len(login_display.login_commands)
+    assert await login.async_check(force=True) == "no_dashboard"
+    assert len(login_display.login_commands) == sent
+
+    login_display.client.set_available(True)
+    await hass.async_block_till_done()
+    assert login.status == "ok"
+    assert _token(hass, mock_config_entry) is not None
+
+
+@pytest.mark.parametrize(
+    "error",
+    [ShellyElevateIntegrationCommandError("internal", "boom"), ShellyElevateIntegrationConnectionError("gone")],
+)
+async def test_status_fails(
+    hass: HomeAssistant, login_display: FakeDisplay, mock_config_entry: MockConfigEntry, error: Exception
+) -> None:
+    """A display that cannot answer the login status is an error, not an app without the login."""
+    login_display.command_errors["ha_login.status"] = error
+    await setup_entry(hass, mock_config_entry)
+    login = mock_config_entry.runtime_data.ha_login
+    assert login.status == "error"
+    assert CONF_HA_LOGIN_TOKEN not in mock_config_entry.data
+
+    del login_display.command_errors["ha_login.status"]
+    assert await login.async_check() == "ok"
+
+
+async def test_token_not_created(
+    hass: HomeAssistant, login_display: FakeDisplay, mock_config_entry: MockConfigEntry
+) -> None:
+    """Home Assistant refusing the refresh token leaves the display without a login."""
+    login_display.settings["webviewUrl"] = ""
+    await setup_entry(hass, mock_config_entry)
+    login = mock_config_entry.runtime_data.ha_login
+    login_display.settings["webviewUrl"] = f"{ORIGIN}/lovelace/0"
+    with patch.object(hass.auth, "async_create_refresh_token", side_effect=ValueError("User is not active")):
+        assert await login.async_check(force=True) == "error"
+    assert login_display.ha_login is None
+    assert CONF_HA_LOGIN_TOKEN not in mock_config_entry.data
+    assert await login.async_check(force=True) == "ok"
+
+
+async def test_logout_while_display_fails(
+    hass: HomeAssistant, login_display: FakeDisplay, mock_config_entry: MockConfigEntry, ws
+) -> None:
+    """The token is revoked even when the display cannot drop its copy."""
+    await setup_entry(hass, mock_config_entry)
+    token = _token(hass, mock_config_entry)
+    assert token is not None
+    login_display.command_errors["ha_login.clear"] = ShellyElevateIntegrationConnectionError("gone")
+    result = await ws("ha_login/logout", entry_ids=[mock_config_entry.entry_id])
+    assert result["result"]["results"][mock_config_entry.entry_id] == {"ok": True, "status": "off"}
+    assert hass.auth.async_get_refresh_token(token.id) is None
+    assert CONF_HA_LOGIN_TOKEN not in mock_config_entry.data
+
+
+async def test_one_retry_at_a_time(
+    hass: HomeAssistant, login_display: FakeDisplay, mock_config_entry: MockConfigEntry, freezer: FrozenDateTimeFactory
+) -> None:
+    """A check during the wait (the display reconnects) replaces the pending retry instead of adding one."""
+    await setup_entry(hass, mock_config_entry)
+    first = _token(hass, mock_config_entry)
+    assert first is not None
+    login_display.ha_login_refused = True
+    mock_config_entry.runtime_data.client.push_state({"ha_login.state": "invalid"})
+    await hass.async_block_till_done()
+    freezer.tick(timedelta(seconds=10))
+    login_display.client.set_available(False)
+    login_display.client.set_available(True)
+    await hass.async_block_till_done()
+    assert mock_config_entry.runtime_data.ha_login.status == "invalid"
+    sent = len(login_display.login_commands)
+
+    freezer.tick(timedelta(seconds=RETRY_SECONDS))
+    async_fire_time_changed(hass)
+    await hass.async_block_till_done()
+    assert [action for action, _ in login_display.login_commands[sent:]] == ["ha_login.status", "ha_login.set"]
+    second = _token(hass, mock_config_entry)
+    assert second is not None
+    assert second.id != first.id

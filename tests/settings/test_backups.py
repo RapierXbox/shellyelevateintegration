@@ -218,6 +218,8 @@ def test_schema_helpers() -> None:
     assert "token" in schema_util.secret_keys(schema)
     assert "mqttPassword" in schema_util.secret_keys(None)
     assert schema_util.portable({"name": 1, "a": 2, "mqttDeviceId": 3}, schema) == {"a": 2}
+    # the display name never travels to another display, even without a schema
+    assert schema_util.portable({"deviceName": "Kitchen", "a": 2}, None) == {"a": 2}
     # a file setting is only a name, the file stays on its display
     assert schema_util.portable({"a": 2, "voiceThinkingSoundFile": "x.mp3"}, None) == {"a": 2}
     assert schema_util.file_keys([SettingDef(key="pic", type="string", accept="image/*")]) >= {

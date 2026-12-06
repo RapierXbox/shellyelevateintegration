@@ -117,9 +117,7 @@ async def test_prompt_names_the_speaker(hass: HomeAssistant, speaker_display: Fa
         await accept.started.wait()
         speaker_display.client.push({"type": "voice.audio_end"})
         await hass.async_block_till_done()
-    assert accept.prompts == [
-        "The person speaking is Martin. Their Home Assistant person is person.martin."
-    ]
+    assert accept.prompts == ["The person speaking is Martin. Their Home Assistant person is person.martin."]
 
 
 async def test_prompt_is_appended(hass: HomeAssistant, speaker_display: FakeDisplay) -> None:
@@ -150,9 +148,12 @@ async def test_wait_times_out(hass: HomeAssistant, speaker_display: FakeDisplay)
 
 
 async def test_newer_wake_replaces_a_waiting_one(hass: HomeAssistant, speaker_display: FakeDisplay) -> None:
-    """Only the newest wake word starts a pipeline."""
+    """Only the newest wake word starts a pipeline, the replaced one gives up after its wait."""
     accept = _Accept()
-    with patch.object(ShellyElevateIntegrationAssistSatellite, "async_accept_pipeline_from_satellite", accept.fn):
+    with (
+        patch(f"{SATELLITE}.SPEAKER_WAIT", 0.05),
+        patch.object(ShellyElevateIntegrationAssistSatellite, "async_accept_pipeline_from_satellite", accept.fn),
+    ):
         speaker_display.client.push({"type": "voice.wake", "session": 8, "speaker_pending": True})
         await asyncio.sleep(0)
         speaker_display.client.push({"type": "voice.wake", "session": 9, "speaker_pending": True})
@@ -160,7 +161,7 @@ async def test_newer_wake_replaces_a_waiting_one(hass: HomeAssistant, speaker_di
         speaker_display.client.push({"type": "voice.speaker", "session": 9, "stage": "wake", "status": "unknown"})
         await accept.started.wait()
         speaker_display.client.push({"type": "voice.audio_end"})
-        await hass.async_block_till_done()
+        await hass.async_block_till_done(wait_background_tasks=True)
     assert accept.prompts == [SPEAKER_UNKNOWN]
 
 
@@ -179,7 +180,10 @@ async def test_transcript_labels_the_session(hass: HomeAssistant, speaker_displa
 
 
 async def test_ws_subscribe(
-    hass: HomeAssistant, speaker_display: FakeDisplay, mock_config_entry: MockConfigEntry, hass_ws_client: WebSocketGenerator
+    hass: HomeAssistant,
+    speaker_display: FakeDisplay,
+    mock_config_entry: MockConfigEntry,
+    hass_ws_client: WebSocketGenerator,
 ) -> None:
     """Enrollment progress and recognised speakers reach the panel."""
     client = await hass_ws_client(hass)
@@ -284,7 +288,10 @@ async def test_audio_end_during_the_wait(hass: HomeAssistant, speaker_display: F
 
 
 async def test_subscription_survives_a_reload(
-    hass: HomeAssistant, speaker_display: FakeDisplay, mock_config_entry: MockConfigEntry, hass_ws_client: WebSocketGenerator
+    hass: HomeAssistant,
+    speaker_display: FakeDisplay,
+    mock_config_entry: MockConfigEntry,
+    hass_ws_client: WebSocketGenerator,
 ) -> None:
     """Turning speaker recognition on reloads the entry and the panel keeps getting progress."""
     client = await hass_ws_client(hass)

@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import asyncio
 from collections.abc import Callable
+from datetime import datetime
 import logging
 import time
 from typing import TYPE_CHECKING, Any, Final
@@ -185,7 +186,7 @@ class DisplayLogin:
             self.device.async_add_state_listener(self._on_state),
             self.device.async_add_message_listener(self._on_message),
         ]
-        self._schedule()
+        self._schedule_now()
 
     @callback
     def async_stop(self) -> None:
@@ -204,12 +205,12 @@ class DisplayLogin:
     @callback
     def _on_availability(self) -> None:
         if self.device.available:
-            self._schedule()
+            self._schedule_now()
 
     @callback
     def _on_state(self, changes: dict[str, Any]) -> None:
         if STATE_KEY in changes and changes[STATE_KEY] != STATE_OK_APP:
-            self._schedule()
+            self._schedule_now()
 
     @callback
     def _on_message(self, message: dict[str, Any]) -> None:
@@ -218,7 +219,8 @@ class DisplayLogin:
             self._schedule_now(force=True)
 
     @callback
-    def _schedule(self, *_: Any) -> None:
+    def _on_retry(self, _now: datetime) -> None:
+        # the timer fired so there is nothing left to cancel
         self._retry = None
         self._schedule_now()
 
@@ -252,9 +254,6 @@ class DisplayLogin:
 
     async def _async_check(self, force: bool) -> None:
         device = self.device
-        if device.legacy:
-            self.status = STATUS_UNSUPPORTED
-            return
         if not device.available:
             return
         if not self.enabled:
@@ -295,7 +294,7 @@ class DisplayLogin:
             self.status = STATUS_INVALID if status.get("state") == "invalid" else STATUS_PENDING
             # tried again once the wait is over
             self._cancel_retry()
-            self._retry = async_call_later(self.hass, wait, self._schedule)
+            self._retry = async_call_later(self.hass, wait, self._on_retry)
             return
         await self._async_issue(origin, client_id, user)
 

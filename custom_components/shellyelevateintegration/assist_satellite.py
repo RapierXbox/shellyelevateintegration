@@ -194,11 +194,7 @@ class ShellyElevateIntegrationAssistSatellite(ShellyElevateIntegrationEntity, as
             if done is not None:
                 done.set()
             self.tts_response_finished()
-            if (
-                self._continue_conversation
-                and not announcing
-                and self.device.entry.options.get(OPT_FOLLOW_UP, True)
-            ):
+            if self._continue_conversation and not announcing and self.device.entry.options.get(OPT_FOLLOW_UP, True):
                 self._continue_conversation = False
                 self.device.entry.async_create_background_task(
                     self.hass, self._async_continue_conversation(), f"{DOMAIN} follow-up {self.device.device_id}"
