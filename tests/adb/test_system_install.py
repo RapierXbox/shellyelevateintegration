@@ -244,15 +244,35 @@ async def test_gen2_swap_missed(hass: HomeAssistant, adb_key: AdbKey, stock_log:
     assert not display.rebooted
 
 
-async def test_gen2_watcher_fails(hass: HomeAssistant, adb_key: AdbKey) -> None:
-    """A watcher that never arms means no trigger at all."""
+@pytest.mark.parametrize(
+    ("running", "out", "hook", "error"),
+    [
+        ("", "", None, "the watcher did not come up"),
+        ("", "watcher.sh: not found", None, "the watcher did not come up: watcher.sh: not found"),
+        ("4321", "", None, "the watcher runs but did not see the arm marker"),
+        # a lost connection only loses the hint, the disarm still runs
+        ("", "", system.WATCHER_RUNNING, "the watcher did not come up"),
+    ],
+)
+async def test_gen2_watcher_fails(
+    hass: HomeAssistant, adb_key: AdbKey, running: str, out: str, hook: str | None, error: str
+) -> None:
+    """A watcher that never arms means no trigger at all, and the step says why."""
     display = FakeDisplay(GEN2)
     display.watcher_ok = False
+    display.answers[system.WATCHER_RUNNING] = running
+    display.answers[system.READ_WATCHER_OUT] = out
+    if hook:
+        display.hooks[hook] = _fail
     with patch(f"{MANAGER}.create_device", return_value=display), patch(f"{SYSTEM_INSTALL}.ARM_TIMEOUT", 0):
-        installer, _ = _setup(hass, adb_key, display)
+        details: list[dict[str, Any]] = []
+        installer = SystemInstaller(
+            hass, AdbManager(hass, "192.168.1.50", adb_key), lambda step, data: details.append({"step": step, **data})
+        )
         with pytest.raises(AdbError) as err:
             await installer.async_install(await installer.async_route(), APK)
     assert err.value.translation_key == "watcher_failed"
+    assert {"step": "arm", "status": "failed", "error": error} in details
     assert system.TRIGGER not in display.commands
     assert system.DISARM in display.commands
 
