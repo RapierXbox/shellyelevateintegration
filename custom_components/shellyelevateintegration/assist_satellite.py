@@ -22,7 +22,7 @@ import logging
 from typing import Any
 
 from homeassistant.components import assist_satellite
-from homeassistant.components.assist_pipeline import (  # type: ignore[attr-defined]  # .models is 2026.10+
+from homeassistant.components.assist_pipeline import (
     PipelineEvent,
     PipelineEventType,
     PipelineStage,

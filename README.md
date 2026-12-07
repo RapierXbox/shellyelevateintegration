@@ -11,7 +11,7 @@ The display still works fine without Home Assistant.
 
 ## What you need
 
-- Home Assistant 2026.8 or newer
+- Home Assistant 2026.12 or newer
 - [HACS](https://hacs.xyz/docs/use/)
 - A Shelly Wall Display in the same network
 

@@ -200,9 +200,9 @@ class ShellyElevateIntegrationDevice:
             configuration_url=base_url(self.client.host, self.client.port, tls=not self.client.legacy),
         )
         if info.mac:
-            device["connections"] = {(dr.CONNECTION_NETWORK_MAC, dr.format_mac(info.mac))}
+            device.connections = {(dr.CONNECTION_NETWORK_MAC, dr.format_mac(info.mac))}
         if info.android:
-            device["hw_version"] = f"Android {info.android}"
+            device.hw_version = f"Android {info.android}"
         return device
 
     # ---------------------------------------------------------------- lifecycle
@@ -215,7 +215,7 @@ class ShellyElevateIntegrationDevice:
             self.client.subscribe_connection(self._on_connection),
         ]
         registry = dr.async_get(self.hass)
-        device = registry.async_get_or_create(config_entry_id=self.entry.entry_id, **self.device_info)
+        device = registry.async_get_or_create_from_info(config_entry_id=self.entry.entry_id, device_info=self.device_info)
         self.device_entry_id = device.id
         self._async_sync_title()
         if self.client.upgrade_available:

@@ -84,7 +84,7 @@ class ShellyElevateIntegrationThermostat(ShellyElevateIntegrationEntity, Climate
 
     entity_description: ShellyElevateIntegrationClimateDescription
 
-    _attr_temperature_unit = UnitOfTemperature.CELSIUS
+    _attr_native_temperature_unit = UnitOfTemperature.CELSIUS
     _attr_target_temperature_step = 0.5
     _attr_supported_features = (
         ClimateEntityFeature.TARGET_TEMPERATURE | ClimateEntityFeature.TURN_ON | ClimateEntityFeature.TURN_OFF
@@ -110,7 +110,7 @@ class ShellyElevateIntegrationThermostat(ShellyElevateIntegrationEntity, Climate
         self._attr_max_temp = float(options.get(OPT_THERMOSTAT_MAX_TEMP, DEFAULT_THERMOSTAT_MAX_TEMP))
         self._attr_hvac_modes = [HVACMode.OFF, self._active_mode]
         self._attr_hvac_mode = HVACMode.OFF
-        self._attr_target_temperature = DEFAULT_TARGET
+        self._attr_native_target_temperature = DEFAULT_TARGET
         self._external_temp: float | None = None
         self._last_switch: datetime | None = None
         # relay off command of the failsafe while the temperature is missing
@@ -128,7 +128,10 @@ class ShellyElevateIntegrationThermostat(ShellyElevateIntegrationEntity, Climate
             if last.state in self._attr_hvac_modes:
                 self._attr_hvac_mode = HVACMode(last.state)
             if (target := last.attributes.get(ATTR_TEMPERATURE)) is not None:
-                self._attr_target_temperature = float(target)
+                # the state holds it in the unit of the system
+                self._attr_native_target_temperature = TemperatureConverter.convert(
+                    float(target), self.hass.config.units.temperature_unit, UnitOfTemperature.CELSIUS
+                )
         if self._sensor is not None:
             self._external_temp = self._read_sensor()
             self.async_on_remove(async_track_state_change_event(self.hass, self._sensor, self._on_sensor))
@@ -144,7 +147,7 @@ class ShellyElevateIntegrationThermostat(ShellyElevateIntegrationEntity, Climate
     # ---------------------------------------------------------------- state
 
     @property
-    def current_temperature(self) -> float | None:
+    def native_current_temperature(self) -> float | None:
         """Temperature of the selected source."""
         if self._sensor is not None:
             return self._external_temp
@@ -213,7 +216,7 @@ class ShellyElevateIntegrationThermostat(ShellyElevateIntegrationEntity, Climate
         if (mode := kwargs.get(ATTR_HVAC_MODE)) is not None:
             self._set_mode(HVACMode(mode))
         if (target := kwargs.get(ATTR_TEMPERATURE)) is not None:
-            self._attr_target_temperature = float(target)
+            self._attr_native_target_temperature = float(target)
         self._control(force=True)
         self.async_write_ha_state()
 
@@ -249,7 +252,7 @@ class ShellyElevateIntegrationThermostat(ShellyElevateIntegrationEntity, Climate
         if self._attr_hvac_mode == HVACMode.OFF:
             # Off means hands off: the relay stays usable as a normal switch.
             return
-        temp, target = self.current_temperature, self._attr_target_temperature
+        temp, target = self.native_current_temperature, self._attr_native_target_temperature
         if temp is None:
             self._failsafe()
             return

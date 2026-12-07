@@ -8,7 +8,7 @@ import logging
 from typing import Any
 
 from homeassistant.components import media_source
-from homeassistant.components.media_player import (  # type: ignore[attr-defined]  # .const is 2026.10+
+from homeassistant.components.media_player import (
     MediaPlayerDeviceClass,
     MediaPlayerEnqueue,
     MediaPlayerEntity,

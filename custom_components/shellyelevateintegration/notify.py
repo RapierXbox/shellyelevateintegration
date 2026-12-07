@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 
-from homeassistant.components.notify import (  # type: ignore[attr-defined]  # .const is 2026.10+
+from homeassistant.components.notify import (
     NotifyEntity,
     NotifyEntityDescription,
     NotifyEntityFeature,
