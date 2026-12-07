@@ -11,38 +11,31 @@
         "description": "Gib den 6-stelligen Code ein, der jetzt auf dem Display angezeigt wird.",
         "data": {
           "code": "Kopplungscode"
-        },
-        "data_description": {
-          "code": "Der 6-stellige Code auf dem Display. Läuft er ab, wird ein neuer angezeigt."
         }
       },
       "name": {
         "title": "{name} benennen",
-        "description": "Auf dem Display ist noch kein Name gesetzt. Er wird in Home Assistant und auf dem Display angezeigt.",
+        "description": "Auf dem Display ist noch kein Name gesetzt.",
         "data": {
           "name": "Name"
-        },
-        "data_description": {
-          "name": "Name des Displays, zum Beispiel der Raum, in dem es hängt."
         }
       },
       "legacy_confirm": {
         "title": "Ältere ShellyElevate-Version",
-        "description": "**{name}** ({host}) läuft mit einer älteren ShellyElevate-Version ohne native Home Assistant-API. Das Gerät kann mit Grundfunktionen hinzugefügt werden (Relais, Sensoren, Einstellungen, Medienwiedergabe ohne Status), aber seine HTTP-API hat keine Authentifizierung. Aktualisiere die App später, um Push-Updates, den Sprachassistenten und den Bluetooth-Proxy zu erhalten."
+        "description": "**{name}** ({host}) läuft mit einer älteren ShellyElevate-Version. Es wird mit Grundfunktionen hinzugefügt und seine HTTP-API hat keine Authentifizierung. Aktualisiere die App für die volle Integration."
       },
       "profile": {
         "title": "Einstellungsprofil anwenden",
-        "description": "Wende eines deiner Einstellungsprofile auf das neue Display an. Das Standardprofil ist vorausgewählt.",
         "data": {
           "profile": "Profil"
         },
         "data_description": {
-          "profile": "Einstellungsprofil, das auf das neue Display geschrieben wird. Wähle —, um die aktuellen Einstellungen zu behalten."
+          "profile": "Wähle —, um die aktuellen Einstellungen zu behalten."
         }
       },
       "reauth_confirm": {
         "title": "Erneut mit {name} koppeln",
-        "description": "Das Display akzeptiert das gespeicherte Token nicht mehr oder zeigt ein anderes Sicherheitszertifikat (zum Beispiel nach einer Neuinstallation der App). Kopple es erneut, um fortzufahren. Auf dem Display wird ein Kopplungscode angezeigt."
+        "description": "Das Display akzeptiert das gespeicherte Token oder Zertifikat nicht mehr. Kopple es erneut, auf dem Display wird ein Code angezeigt."
       },
       "reconfigure": {
         "title": "Adresse des Displays ändern",
@@ -51,29 +44,27 @@
           "port": "Port"
         },
         "data_description": {
-          "host": "Neue IP-Adresse oder neuer Hostname des Displays.",
-          "port": "Port der ShellyElevate-API (Standard 8443)."
+          "port": "Standard 8443."
         }
       },
       "upgrade_confirm": {
         "title": "{name} auf die neue API umstellen",
-        "description": "Auf **{name}** ({host}) läuft jetzt eine ShellyElevate-Version mit nativer Home Assistant-API. Kopple das Display, um Authentifizierung, Push-Updates, den Sprachassistenten und den Bluetooth-Proxy zu erhalten. Auf dem Display wird ein Kopplungscode angezeigt."
+        "description": "Auf **{name}** ({host}) läuft jetzt eine ShellyElevate-Version mit nativer API. Kopple es, auf dem Display wird ein Code angezeigt."
       },
       "display": {
         "title": "Shelly Wall Display hinzufügen",
-        "description": "Gib die Adresse eines Shelly Wall Displays mit ShellyElevate ein. Um ShellyElevate auf einem neuen Display zu installieren, öffne **Shelly Elevate** in der Seitenleiste und wechsle zu **Install**.",
+        "description": "Um ShellyElevate auf einem neuen Display zu installieren, öffne **Shelly Elevate** in der Seitenleiste.",
         "data": {
           "host": "Host",
           "port": "Port"
         },
         "data_description": {
-          "host": "IP-Adresse oder Hostname des Displays.",
-          "port": "Port der ShellyElevate-API (Standard 8443). Ältere App-Versionen werden automatisch auf Port 8080 gefunden."
+          "port": "Standard 8443."
         }
       },
       "user": {
         "title": "Shelly Elevate",
-        "description": "Füge ein Shelly Wall Display hinzu, auf dem ShellyElevate schon läuft, oder füge nur das Shelly-Elevate-Panel zur Seitenleiste hinzu. Im Panel kannst du ShellyElevate auf einem neuen Display installieren.",
+        "description": "Füge ein Display mit ShellyElevate hinzu oder nur das Panel, um es auf einem neuen Display zu installieren.",
         "menu_options": {
           "display": "Display hinzufügen",
           "panel": "Nur das Panel hinzufügen (ShellyElevate auf einem neuen Display installieren)"
@@ -81,7 +72,7 @@
       },
       "wall_display_confirm": {
         "title": "Shelly Wall Display gefunden",
-        "description": "Unter {host} wurde ein Shelly Wall Display gefunden. Mit Shelly Elevate einrichten? Läuft ShellyElevate schon darauf, wird es hinzugefügt. Sonst wird das Shelly-Elevate-Panel zur Seitenleiste hinzugefügt, wo du ShellyElevate darauf installieren kannst."
+        "description": "Unter {host} wurde ein Shelly Wall Display gefunden. Mit Shelly Elevate einrichten?"
       }
     },
     "error": {
@@ -123,20 +114,14 @@
           "ha_login_user": "Anmelden als"
         },
         "data_description": {
-          "auto_backup": "Erstellt nach jeder Änderung eine Momentaufnahme der Display-Einstellungen.",
-          "adb": "Ermöglicht Home Assistant, die App per ADB zu installieren und zu aktualisieren, Screenshots zu erstellen und das Display zu retten. ADB über WLAN muss auf dem Display aktiviert bleiben.",
+          "adb": "ADB über WLAN muss an bleiben.",
           "watchdog": "Erfordert „ADB verwenden“.",
-          "thermostat": "Erstellt eine Thermostat-Entität, die ein Relais des Displays nach der Temperatur schaltet.",
-          "backup_keep": "Ältere automatische Sicherungen werden zuerst entfernt; benannte Sicherungen werden am längsten aufbewahrt.",
-          "relays_as_lights": "Erstellt die Relais als Licht-Entitäten statt als Schalter.",
-          "update_channel": "Beta bietet auch Vorabversionen der ShellyElevate-App an.",
-          "ha_login": "Das Display bekommt eine eigene Anmeldung und zeigt nie die Anmeldeseite. Ausschalten meldet das Dashboard ab.",
-          "ha_login_user": "Leer nutzt die Vorgabe aus dem Shelly-Elevate-Panel: den Benutzer „Shelly Elevate“ ohne Adminrechte und nur im lokalen Netz, außer dort wurde ein anderer Benutzer gewählt."
+          "ha_login": "Ausschalten meldet das Dashboard ab.",
+          "ha_login_user": "Leer nutzt die Vorgabe des Panels."
         }
       },
       "thermostat": {
         "title": "Thermostat",
-        "description": "Die Regelung läuft in Home Assistant. Ohne Auswahl wird der Temperatursensor des Displays verwendet.",
         "data": {
           "thermostat_relay": "Relais",
           "thermostat_sensor": "Temperatursensor",
@@ -147,20 +132,17 @@
           "thermostat_max_temp": "Maximale Zieltemperatur"
         },
         "data_description": {
-          "thermostat_relay": "Relais, das Heizung oder Kühlung schaltet.",
-          "thermostat_sensor": "Leer lassen, um den Sensor des Displays zu verwenden.",
-          "thermostat_tolerance": "Das Relais schaltet bei Zieltemperatur ± Toleranz.",
-          "thermostat_min_cycle": "Mindestzeit zwischen zwei Schaltvorgängen (0 = aus).",
-          "thermostat_mode": "Heizen schaltet das Relais unter der Zieltemperatur ein, Kühlen über der Zieltemperatur.",
-          "thermostat_min_temp": "Niedrigste einstellbare Zieltemperatur.",
-          "thermostat_max_temp": "Höchste einstellbare Zieltemperatur."
+          "thermostat_sensor": "Leer nutzt den Sensor des Displays.",
+          "thermostat_tolerance": "Schaltet bei Ziel ± Toleranz.",
+          "thermostat_min_cycle": "Mindestzeit zwischen zwei Schaltvorgängen, 0 = aus."
         }
       }
     },
     "error": {
       "invalid_temp_range": "Die minimale Temperatur muss kleiner als die maximale sein.",
       "no_relays": "Dieses Display hat kein Relais zum Schalten und kann daher kein Thermostat sein.",
-      "sensor_required": "Dieses Display hat keinen Temperatursensor. Wähle einen Temperatursensor aus."
+      "sensor_required": "Dieses Display hat keinen Temperatursensor. Wähle einen Temperatursensor aus.",
+      "relay_required": "Wähle mindestens ein Relais aus."
     },
     "abort": {
       "panel_entry": "Beim Panel gibt es nichts einzustellen."

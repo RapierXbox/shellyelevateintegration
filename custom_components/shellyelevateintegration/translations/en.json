@@ -11,38 +11,31 @@
         "description": "Enter the 6-digit code that is now shown on the display.",
         "data": {
           "code": "Pairing code"
-        },
-        "data_description": {
-          "code": "The 6-digit code shown on the display. A new code is shown when it expires."
         }
       },
       "name": {
         "title": "Name {name}",
-        "description": "No name is set on the display yet. It is shown in Home Assistant and on the display.",
+        "description": "No name is set on the display yet.",
         "data": {
           "name": "Name"
-        },
-        "data_description": {
-          "name": "Name of the display, for example the room it hangs in."
         }
       },
       "legacy_confirm": {
         "title": "Older ShellyElevate version",
-        "description": "**{name}** ({host}) runs an older ShellyElevate version without the native Home Assistant API. It can be added with basic features (relays, sensors, settings, media playback without status), but its HTTP API has no authentication. Update the app later to get push updates, the voice assistant and the Bluetooth proxy."
+        "description": "**{name}** ({host}) runs an older ShellyElevate version. It is added with basic features and its HTTP API has no authentication. Update the app for the full integration."
       },
       "profile": {
         "title": "Apply a settings profile",
-        "description": "Apply one of your settings profiles to the new display. The default profile is pre-selected.",
         "data": {
           "profile": "Profile"
         },
         "data_description": {
-          "profile": "Settings profile written to the new display. Choose — to keep its current settings."
+          "profile": "Choose — to keep the current settings."
         }
       },
       "reauth_confirm": {
         "title": "Pair again with {name}",
-        "description": "The display no longer accepts the stored token, or it presents a different security certificate (for example after the app was reinstalled). Pair again to continue. A pairing code will be shown on the display."
+        "description": "The display no longer accepts the stored token or certificate. Pair again, a code will be shown on the display."
       },
       "reconfigure": {
         "title": "Change the display address",
@@ -51,29 +44,27 @@
           "port": "Port"
         },
         "data_description": {
-          "host": "New IP address or hostname of the display.",
-          "port": "Port of the ShellyElevate API (default 8443)."
+          "port": "Default 8443."
         }
       },
       "upgrade_confirm": {
         "title": "Switch {name} to the new API",
-        "description": "**{name}** ({host}) now runs a ShellyElevate version with the native Home Assistant API. Pair it to get authentication, push updates, the voice assistant and the Bluetooth proxy. A pairing code will be shown on the display."
+        "description": "**{name}** ({host}) now runs a ShellyElevate version with the native API. Pair it, a code will be shown on the display."
       },
       "display": {
         "title": "Add a Shelly Wall Display",
-        "description": "Enter the address of a Shelly Wall Display running ShellyElevate. To install ShellyElevate on a new display, open **Shelly Elevate** in the sidebar and go to **Install**.",
+        "description": "To install ShellyElevate on a new display, open **Shelly Elevate** in the sidebar.",
         "data": {
           "host": "Host",
           "port": "Port"
         },
         "data_description": {
-          "host": "IP address or hostname of the display.",
-          "port": "Port of the ShellyElevate API (default 8443). Older app versions are found on port 8080 automatically."
+          "port": "Default 8443."
         }
       },
       "user": {
         "title": "Shelly Elevate",
-        "description": "Add a Shelly Wall Display that already runs ShellyElevate, or only add the Shelly Elevate panel to the sidebar. From the panel you can install ShellyElevate on a new display.",
+        "description": "Add a display that runs ShellyElevate, or only the panel to install it on a new one.",
         "menu_options": {
           "display": "Add a display",
           "panel": "Only add the panel (install ShellyElevate on a new display)"
@@ -81,7 +72,7 @@
       },
       "wall_display_confirm": {
         "title": "Shelly Wall Display found",
-        "description": "A Shelly Wall Display was found at {host}. Set it up with Shelly Elevate? If ShellyElevate already runs on it, it is added. Otherwise the Shelly Elevate panel is added to the sidebar, where you can install ShellyElevate on it."
+        "description": "A Shelly Wall Display was found at {host}. Set it up with Shelly Elevate?"
       }
     },
     "error": {
@@ -123,22 +114,16 @@
           "ha_login_user": "Log in as"
         },
         "data_description": {
-          "auto_backup": "Takes a snapshot of the display settings after every change.",
-          "adb": "Lets Home Assistant install and update the app, take screenshots and rescue the display over ADB. ADB over Wi-Fi must stay enabled on the display.",
+          "adb": "ADB over Wi-Fi must stay on.",
           "watchdog": "Requires “Use ADB”.",
-          "thermostat": "Creates a thermostat entity that switches a relay of the display based on the temperature.",
-          "backup_keep": "Older automatic backups are removed first; named backups are kept longest.",
-          "relays_as_lights": "Creates the relays as light entities instead of switches.",
-          "update_channel": "Beta also offers pre-releases of the ShellyElevate app.",
-          "ha_login": "The display gets its own login and never shows the login page. Turning this off logs the dashboard out.",
-          "ha_login_user": "Empty uses the default of the Shelly Elevate panel: the non-admin, local-only user “Shelly Elevate” unless another user was picked there."
+          "ha_login": "Turning this off logs the dashboard out.",
+          "ha_login_user": "Empty uses the panel default."
         }
       },
       "thermostat": {
         "title": "Thermostat",
-        "description": "The control loop runs in Home Assistant. Without a selection the display's own temperature sensor is used.",
         "data": {
-          "thermostat_relay": "Relay",
+          "thermostat_relay": "Relays",
           "thermostat_sensor": "Temperature sensor",
           "thermostat_mode": "Mode",
           "thermostat_tolerance": "Tolerance",
@@ -147,20 +132,17 @@
           "thermostat_max_temp": "Maximum target temperature"
         },
         "data_description": {
-          "thermostat_relay": "Relay that switches the heater or cooler.",
-          "thermostat_sensor": "Leave empty to use the display's own sensor.",
-          "thermostat_tolerance": "The relay switches at target temperature ± tolerance.",
-          "thermostat_min_cycle": "Minimum time between two switching operations (0 = off).",
-          "thermostat_mode": "Heat switches the relay on below the target temperature, cool switches it on above it.",
-          "thermostat_min_temp": "Lowest target temperature that can be set.",
-          "thermostat_max_temp": "Highest target temperature that can be set."
+          "thermostat_sensor": "Empty uses the display sensor.",
+          "thermostat_tolerance": "Switches at target ± tolerance.",
+          "thermostat_min_cycle": "Minimum time between two switches, 0 = off."
         }
       }
     },
     "error": {
       "invalid_temp_range": "The minimum temperature must be lower than the maximum.",
       "no_relays": "This display has no relay to switch, so it cannot be a thermostat.",
-      "sensor_required": "This display has no temperature sensor. Choose a temperature sensor."
+      "sensor_required": "This display has no temperature sensor. Choose a temperature sensor.",
+      "relay_required": "Select at least one relay."
     },
     "abort": {
       "panel_entry": "The panel has no options."

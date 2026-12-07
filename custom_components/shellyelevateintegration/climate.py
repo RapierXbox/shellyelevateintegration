@@ -7,6 +7,7 @@ the display's own sensor unless another temperature sensor is selected in the op
 from __future__ import annotations
 
 import asyncio
+from collections.abc import Mapping
 from dataclasses import dataclass
 from datetime import datetime, timedelta
 import logging
@@ -61,26 +62,34 @@ async def async_setup_entry(
     """Set up the thermostat when it is enabled in the options."""
     device = entry.runtime_data
     relays = device.info.capabilities.relays
-    relay = int(entry.options.get(OPT_THERMOSTAT_RELAY, 0))
-    if entry.options.get(OPT_THERMOSTAT) and relays and relay >= relays:
-        _LOGGER.warning("%s: thermostat relay %s does not exist", entry.title, relay + 1)
+    if entry.options.get(OPT_THERMOSTAT) and relays:
+        for relay in thermostat_relays(entry.options):
+            if relay >= relays:
+                _LOGGER.warning("%s: thermostat relay %s does not exist", entry.title, relay + 1)
     async_add_entities(create_entities(device))
+
+
+def thermostat_relays(options: Mapping[str, Any]) -> list[int]:
+    """Relay indexes of the thermostat, older entries hold a single one."""
+    value = options.get(OPT_THERMOSTAT_RELAY, "0")
+    values = value if isinstance(value, list) else [value]
+    return sorted({int(item) for item in values})
 
 
 def create_entities(device: ShellyElevateIntegrationDevice) -> list[ClimateEntity]:
     """The thermostat if it is enabled, its relay exists and it has a temperature source."""
     options = device.entry.options
     caps = device.info.capabilities
-    relay = int(options.get(OPT_THERMOSTAT_RELAY, 0))
-    if not options.get(OPT_THERMOSTAT) or relay >= caps.relays:
+    relays = [relay for relay in thermostat_relays(options) if relay < caps.relays]
+    if not options.get(OPT_THERMOSTAT) or not relays:
         return []
     if not options.get(OPT_THERMOSTAT_SENSOR) and not caps.temperature:
         return []
-    return [ShellyElevateIntegrationThermostat(device, relay, dict(options))]
+    return [ShellyElevateIntegrationThermostat(device, relays, dict(options))]
 
 
 class ShellyElevateIntegrationThermostat(ShellyElevateIntegrationEntity, ClimateEntity, RestoreEntity):
-    """Switches a display relay to keep the target temperature."""
+    """Switches display relays to keep the target temperature."""
 
     entity_description: ShellyElevateIntegrationClimateDescription
 
@@ -90,18 +99,18 @@ class ShellyElevateIntegrationThermostat(ShellyElevateIntegrationEntity, Climate
         ClimateEntityFeature.TARGET_TEMPERATURE | ClimateEntityFeature.TURN_ON | ClimateEntityFeature.TURN_OFF
     )
 
-    def __init__(self, device: ShellyElevateIntegrationDevice, relay: int, options: dict[str, Any]) -> None:
+    def __init__(self, device: ShellyElevateIntegrationDevice, relays: list[int], options: dict[str, Any]) -> None:
         """Initialize."""
         super().__init__(
             device,
             ShellyElevateIntegrationClimateDescription(
                 key="thermostat",
                 translation_key="thermostat",
-                state_keys=("temperature", "humidity", f"relay.{relay}"),
+                state_keys=("temperature", "humidity", *(f"relay.{relay}" for relay in relays)),
             ),
         )
-        self._relay = relay
-        self._relay_key = f"relay.{relay}"
+        self._relays = relays
+        self._relay_keys = [f"relay.{relay}" for relay in relays]
         self._sensor: str | None = options.get(OPT_THERMOSTAT_SENSOR) or None
         self._active_mode = HVACMode.COOL if options.get(OPT_THERMOSTAT_MODE) == HVACMode.COOL else HVACMode.HEAT
         self._tolerance = float(options.get(OPT_THERMOSTAT_TOLERANCE, DEFAULT_THERMOSTAT_TOLERANCE))
@@ -165,18 +174,22 @@ class ShellyElevateIntegrationThermostat(ShellyElevateIntegrationEntity, Climate
         """What the relay is doing."""
         if self._attr_hvac_mode == HVACMode.OFF:
             return HVACAction.OFF
-        if not self._relay_on:
+        if not self._any_on:
             return HVACAction.IDLE
         return HVACAction.COOLING if self._active_mode == HVACMode.COOL else HVACAction.HEATING
 
     @property
     def extra_state_attributes(self) -> dict[str, Any]:
-        """Which sensor and relay are used."""
-        return {"temperature_sensor": self._sensor or "display", "relay": self._relay + 1}
+        """Which sensor and relays are used."""
+        return {"temperature_sensor": self._sensor or "display", "relays": [relay + 1 for relay in self._relays]}
 
     @property
-    def _relay_on(self) -> bool:
-        return bool(self.device.state.get(self._relay_key))
+    def _any_on(self) -> bool:
+        return any(self.device.state.get(key) for key in self._relay_keys)
+
+    @property
+    def _all_on(self) -> bool:
+        return all(self.device.state.get(key) for key in self._relay_keys)
 
     # ---------------------------------------------------------------- inputs
 
@@ -205,7 +218,7 @@ class ShellyElevateIntegrationThermostat(ShellyElevateIntegrationEntity, Climate
 
     @callback
     def _handle_state(self, changes: dict[str, Any]) -> None:
-        if not changes or "temperature" in changes or self._relay_key in changes:
+        if not changes or "temperature" in changes or any(key in changes for key in self._relay_keys):
             self._control()
         super()._handle_state(changes)
 
@@ -264,7 +277,7 @@ class ShellyElevateIntegrationThermostat(ShellyElevateIntegrationEntity, Climate
             want = True if temp <= target - self._tolerance else False if temp >= target + self._tolerance else None
         else:
             want = True if temp >= target + self._tolerance else False if temp <= target - self._tolerance else None
-        if want is None or want == self._relay_on:
+        if want is None or (self._all_on if want else not self._any_on):
             return
         if not force and self._last_switch is not None and self._min_cycle:
             wait = (self._last_switch + self._min_cycle - dt_util.utcnow()).total_seconds()
@@ -273,7 +286,7 @@ class ShellyElevateIntegrationThermostat(ShellyElevateIntegrationEntity, Climate
                 self._cancel_pending_retry()
                 self._cancel_retry = async_call_later(self.hass, wait, self._retry)
                 return
-        self._switch(want)
+        self._switch(want, changed_only=True)
 
     @callback
     def _failsafe(self) -> None:
@@ -281,21 +294,21 @@ class ShellyElevateIntegrationThermostat(ShellyElevateIntegrationEntity, Climate
         # it is switched off ignoring the minimum cycle and every update retries until it reports off
         if self._failsafe_off:
             return
-        if not self._relay_on:
-            # done only when the failsafe itself switched it off
+        if not self._any_on:
+            # done only when the failsafe itself switched them off
             self._failsafe_off = self._failsafe_task is not None
             return
         if self._failsafe_task is not None and not self._failsafe_task.done():
             return
         if self._failsafe_task is None:
             _LOGGER.warning(
-                "%s: no temperature from %s, switching relay %s off",
+                "%s: no temperature from %s, switching relays %s off",
                 self.device.entry.title,
                 self._sensor or "the display",
-                self._relay + 1,
+                ", ".join(str(relay + 1) for relay in self._relays),
             )
         self._cancel_pending_retry()
-        self._failsafe_task = self._switch(False)
+        self._failsafe_task = self._switch(False, changed_only=True)
 
     @callback
     def _retry(self, _now: datetime) -> None:
@@ -303,13 +316,16 @@ class ShellyElevateIntegrationThermostat(ShellyElevateIntegrationEntity, Climate
         self._control()
 
     @callback
-    def _switch(self, on: bool) -> asyncio.Task[None]:
+    def _switch(self, on: bool, *, changed_only: bool = False) -> asyncio.Task[None]:
         self._last_switch = dt_util.utcnow()
+        # changed_only skips relays that already report the wanted state
+        relays = [r for r in self._relays if not changed_only or bool(self.device.state.get(f"relay.{r}")) != on]
 
         async def _run() -> None:
-            try:
-                await self.device.async_command("relay.set", index=self._relay, on=on)
-            except Exception:
-                _LOGGER.warning("%s: could not switch relay %s", self.device.entry.title, self._relay + 1)
+            for relay in relays:
+                try:
+                    await self.device.async_command("relay.set", index=relay, on=on)
+                except Exception:
+                    _LOGGER.warning("%s: could not switch relay %s", self.device.entry.title, relay + 1)
 
-        return self.device.entry.async_create_background_task(self.hass, _run(), f"thermostat relay {self._relay}")
+        return self.device.entry.async_create_background_task(self.hass, _run(), "thermostat relays")

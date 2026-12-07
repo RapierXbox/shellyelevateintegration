@@ -115,15 +115,15 @@ const OWNER_STEPS = [
 const WARNINGS: Record<string, { title: string; text: string; type?: "warning" | "info" }> = {
   wifi_by_app: {
     title: "The display will go offline",
-    text: "The display's Wi‑Fi network was set up in Shelly Elevate. Uninstalling the app removes it, and the display loses its connection. To keep it online, set up Wi‑Fi again in the Shelly settings under Network first.",
+    text: "Its Wi‑Fi was set up in Shelly Elevate. Set up Wi‑Fi in the Shelly settings first to keep it online.",
   },
   stock_needs_root: {
     title: "The stock Shelly app stays disabled",
-    text: "It was disabled with root access, and this display is not rooted, so it cannot be enabled again. The display may be left without a home app.",
+    text: "It can only be enabled again on a rooted display. The display may be left without a home app.",
   },
   system_copy_needs_root: {
     title: "A copy of Shelly Elevate stays in /system",
-    text: "It can only be removed on a rooted display. It is hidden and its data is deleted instead.",
+    text: "It is hidden and its data is deleted instead.",
   },
   stock_missing: {
     title: "The stock Shelly app is not installed",
@@ -131,11 +131,11 @@ const WARNINGS: Record<string, { title: string; text: string; type?: "warning" |
   },
   device_owner: {
     title: "Shelly Elevate is the device owner",
-    text: "Android does not uninstall the device owner, so the role goes back to the stock Shelly app first. That runs the same firmware update route as the installation: Home Assistant downloads the chosen Shelly firmware, the display restarts once, and it must not be unplugged meanwhile.",
+    text: "The role goes back to the stock Shelly app first. The display restarts once and must not be unplugged meanwhile.",
   },
   no_baseline: {
     title: "Screen settings stay as they are",
-    text: "Shelly Elevate was not installed on this display by this Home Assistant, so the original brightness settings are not known.",
+    text: "The original brightness settings are not known.",
     type: "info",
   },
 };
@@ -147,27 +147,15 @@ const REMAINING: Record<string, string> = {
 };
 
 const OPTION_LABELS: Record<string, [string, string?]> = {
-  remove_entry: ["Remove from Home Assistant", "Removes the display and its entities once the app is gone."],
-  remove_wiki_launcher: [
-    "Remove Ultra Small Launcher",
-    "The home app from the community guide. It is removed once the stock Shelly app is the home app again.",
-  ],
-  reboot: ["Restart the display", "Restarts the display at the end."],
-  firmware_version: [
-    "Firmware for giving the role back",
-    "The signed Shelly firmware the firmware update route rides on. Latest comes from Shelly; a pinned version from the Shelly Elevate archive keeps the display on its own firmware (a version older than the display is always refused).",
-  ],
-  allow_firmware_update: [
-    "Allow a Shelly firmware update",
-    "Needed when the display runs an older Shelly firmware than the chosen one. If the update check wins over Home Assistant, the display updates to that firmware.",
-  ],
-  disable_adb: [
-    "Turn off ADB over Wi‑Fi",
-    "Turns off ADB debugging and ADB over Wi‑Fi as the very last step. Home Assistant can then no longer reach the display over ADB.",
-  ],
+  remove_entry: ["Remove from Home Assistant"],
+  remove_wiki_launcher: ["Remove Ultra Small Launcher"],
+  reboot: ["Restart the display"],
+  firmware_version: ["Shelly firmware"],
+  allow_firmware_update: ["Allow a Shelly firmware update", "Needed when the display runs older firmware than the chosen one."],
+  disable_adb: ["Turn off ADB over Wi‑Fi", "Home Assistant can then no longer reach the display."],
 };
 
-const REBOOT_WITHOUT_ADB = "Not possible when ADB is turned off: Home Assistant loses ADB access at the end. Restart the display yourself afterwards.";
+const REBOOT_WITHOUT_ADB = "Not possible with ADB turned off. Restart the display yourself.";
 
 const FINISHED = new Set<StepState["status"]>(["done", "failed", "warning", "skipped"]);
 
@@ -679,10 +667,8 @@ export class SeRevertDialog extends LitElement {
     return html`
       <p class="dialog-text">
         ${nothingInstalled
-          ? html`Shelly Elevate is not installed on this display. Reverting restores what an installation changed and gives the
-              display back to the stock Shelly app.`
-          : html`Home Assistant removes Shelly Elevate from ${this._name} over ADB and gives the display back to the stock
-              Shelly app.`}
+          ? html`Shelly Elevate is not installed on this display.`
+          : html`Removes Shelly Elevate from ${this._name} and gives the display back to the stock Shelly app.`}
       </p>
       <p class="dialog-text secondary platform">${platform.join(" · ")}</p>
       ${check.warnings.map((code) => this._renderWarning(code))}

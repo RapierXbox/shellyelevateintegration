@@ -43,6 +43,7 @@ from .api import (
     model_name,
     parse_api_version,
 )
+from .climate import thermostat_relays
 from .const import (
     AUTO_FEATURES,
     CONF_DEVICE_ID,
@@ -704,7 +705,9 @@ class ShellyElevateIntegrationOptionsFlow(OptionsFlowWithReload):
         errors: dict[str, str] = {}
         if user_input is not None:
             caps = self._capabilities()
-            if user_input[OPT_THERMOSTAT_MIN_TEMP] >= user_input[OPT_THERMOSTAT_MAX_TEMP]:
+            if not user_input.get(OPT_THERMOSTAT_RELAY):
+                errors[OPT_THERMOSTAT_RELAY] = "relay_required"
+            elif user_input[OPT_THERMOSTAT_MIN_TEMP] >= user_input[OPT_THERMOSTAT_MAX_TEMP]:
                 errors["base"] = "invalid_temp_range"
             elif not user_input.get(OPT_THERMOSTAT_SENSOR) and caps is not None and not caps.temperature:
                 # XL, X2i and X1i have no temperature sensor of their own
@@ -715,17 +718,21 @@ class ShellyElevateIntegrationOptionsFlow(OptionsFlowWithReload):
                     # empty = the display's own temperature sensor
                     options.pop(OPT_THERMOSTAT_SENSOR, None)
                 return self.async_create_entry(data=options)
+        suggested = dict(self.config_entry.options)
+        if OPT_THERMOSTAT_RELAY in suggested:
+            suggested[OPT_THERMOSTAT_RELAY] = [str(relay) for relay in thermostat_relays(suggested)]
         relays = 2
         if self.config_entry.state is ConfigEntryState.LOADED:
             relays = max(1, self.config_entry.runtime_data.info.capabilities.relays)
         schema = vol.Schema(
             {
-                vol.Required(OPT_THERMOSTAT_RELAY, default="0"): selector.SelectSelector(
+                vol.Required(OPT_THERMOSTAT_RELAY, default=["0"]): selector.SelectSelector(
                     selector.SelectSelectorConfig(
                         options=[
                             selector.SelectOptionDict(value=str(idx), label=f"{idx + 1}") for idx in range(relays)
                         ],
-                        mode=selector.SelectSelectorMode.DROPDOWN,
+                        multiple=True,
+                        mode=selector.SelectSelectorMode.LIST,
                     )
                 ),
                 vol.Optional(OPT_THERMOSTAT_SENSOR): selector.EntitySelector(
@@ -758,6 +765,6 @@ class ShellyElevateIntegrationOptionsFlow(OptionsFlowWithReload):
         )
         return self.async_show_form(
             step_id="thermostat",
-            data_schema=self.add_suggested_values_to_schema(schema, self.config_entry.options),
+            data_schema=self.add_suggested_values_to_schema(schema, suggested),
             errors=errors,
         )

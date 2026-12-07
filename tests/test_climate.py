@@ -62,6 +62,10 @@ def _relay_commands(display: FakeDisplay) -> list[bool]:
     return [params["on"] for action, params in display.commands if action == "relay.set"]
 
 
+def _relay_pairs(display: FakeDisplay) -> list[tuple[int, bool]]:
+    return [(params["index"], params["on"]) for action, params in display.commands if action == "relay.set"]
+
+
 async def test_heating(hass: HomeAssistant, display: FakeDisplay, mock_config_entry: MockConfigEntry) -> None:
     """The relay heats until the target is reached."""
     climate = await _setup(hass, mock_config_entry)
@@ -71,7 +75,7 @@ async def test_heating(hass: HomeAssistant, display: FakeDisplay, mock_config_en
     assert state.attributes[ATTR_CURRENT_HUMIDITY] == 45.2
     assert state.attributes[ATTR_HVAC_ACTION] == HVACAction.OFF
     assert state.attributes["temperature_sensor"] == "display"
-    assert state.attributes["relay"] == 1
+    assert state.attributes["relays"] == [1]
 
     await _call(hass, "set_temperature", climate, **{ATTR_TEMPERATURE: 23, ATTR_HVAC_MODE: HVACMode.HEAT})
     assert _relay_commands(display) == [True]
@@ -101,6 +105,44 @@ async def test_heating(hass: HomeAssistant, display: FakeDisplay, mock_config_en
     await _call(hass, "turn_on", climate)
     assert hass.states.get(climate).state == HVACMode.HEAT
     assert _relay_commands(display)[-1] is True
+
+
+async def test_multiple_relays(hass: HomeAssistant, display: FakeDisplay, mock_config_entry: MockConfigEntry) -> None:
+    """All picked relays switch together and only the ones that differ get a command."""
+    climate = await _setup(hass, mock_config_entry, **{OPT_THERMOSTAT_RELAY: ["0", "1"]})
+    assert hass.states.get(climate).attributes["relays"] == [1, 2]
+    display.client.push_state({"relay.1": False})
+    await hass.async_block_till_done()
+
+    await _call(hass, "set_temperature", climate, **{ATTR_TEMPERATURE: 23, ATTR_HVAC_MODE: HVACMode.HEAT})
+    assert _relay_pairs(display) == [(0, True), (1, True)]
+    display.client.push_state({"relay.0": True})
+    await hass.async_block_till_done()
+    # relay 2 still reports off so only it is switched again
+    assert _relay_pairs(display)[2:] == [(1, True)]
+    assert hass.states.get(climate).attributes[ATTR_HVAC_ACTION] == HVACAction.HEATING
+    display.client.push_state({"relay.1": True})
+    await hass.async_block_till_done()
+    assert len(_relay_pairs(display)) == 3
+
+    display.client.push_state({"temperature": 23.4})
+    await hass.async_block_till_done()
+    assert _relay_pairs(display)[3:] == [(0, False), (1, False)]
+    await _call(hass, "turn_off", climate)
+    assert _relay_pairs(display)[5:] == [(0, False), (1, False)]
+
+
+async def test_multiple_relays_failsafe(
+    hass: HomeAssistant, display: FakeDisplay, mock_config_entry: MockConfigEntry
+) -> None:
+    """A lost reading switches off only the relays that are on."""
+    climate = await _setup(hass, mock_config_entry, **{OPT_THERMOSTAT_RELAY: ["0", "1"]})
+    await _call(hass, "set_temperature", climate, **{ATTR_TEMPERATURE: 25, ATTR_HVAC_MODE: HVACMode.HEAT})
+    display.client.push_state({"relay.0": False, "relay.1": True})
+    await hass.async_block_till_done()
+    display.client.push_state({"temperature": None})
+    await hass.async_block_till_done()
+    assert _relay_pairs(display)[-1] == (1, False)
 
 
 async def test_cooling(hass: HomeAssistant, display: FakeDisplay, mock_config_entry: MockConfigEntry) -> None:
@@ -308,6 +350,7 @@ async def test_restore(hass: HomeAssistant, display: FakeDisplay, mock_config_en
     ("options", "capabilities"),
     [
         ({OPT_THERMOSTAT_RELAY: "3"}, {}),
+        ({OPT_THERMOSTAT_RELAY: ["2", "3"]}, {}),
         ({}, {"temperature": False}),
         ({OPT_THERMOSTAT: False}, {}),
     ],

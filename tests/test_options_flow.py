@@ -85,7 +85,7 @@ GENERAL = {
     OPT_HA_LOGIN: True,
 }
 THERMOSTAT = {
-    OPT_THERMOSTAT_RELAY: "1",
+    OPT_THERMOSTAT_RELAY: ["1"],
     OPT_THERMOSTAT_MODE: "heat",
     OPT_THERMOSTAT_TOLERANCE: 0.5,
     OPT_THERMOSTAT_MIN_CYCLE: 60,
@@ -109,7 +109,7 @@ async def test_options_not_loaded(hass: HomeAssistant, mock_config_entry: MockCo
 
     result = await hass.config_entries.options.async_configure(result["flow_id"], {**GENERAL, OPT_THERMOSTAT: True})
     assert result["step_id"] == "thermostat"
-    assert len(_default(result, OPT_THERMOSTAT_RELAY) or "0") == 1
+    assert _default(result, OPT_THERMOSTAT_RELAY) == ["0"]
     result = await hass.config_entries.options.async_configure(result["flow_id"], THERMOSTAT)
     assert result["type"] is FlowResultType.CREATE_ENTRY
     assert OPT_THERMOSTAT_SENSOR not in result["data"]
@@ -161,6 +161,11 @@ async def test_options_thermostat(hass: HomeAssistant, init_integration: MockCon
     assert result["errors"] == {"base": "invalid_temp_range"}
 
     result = await hass.config_entries.options.async_configure(
+        result["flow_id"], {**THERMOSTAT, OPT_THERMOSTAT_RELAY: []}
+    )
+    assert result["errors"] == {OPT_THERMOSTAT_RELAY: "relay_required"}
+
+    result = await hass.config_entries.options.async_configure(
         result["flow_id"], {**THERMOSTAT, OPT_THERMOSTAT_SENSOR: "sensor.living_room"}
     )
     assert result["type"] is FlowResultType.CREATE_ENTRY
@@ -202,3 +207,13 @@ async def test_options_adb_default_from_display(
     await setup_entry(hass, mock_config_entry)
     result = await hass.config_entries.options.async_init(mock_config_entry.entry_id)
     assert _default(result, OPT_ADB) is True
+
+
+async def test_options_thermostat_single_relay(hass: HomeAssistant, init_integration: MockConfigEntry) -> None:
+    """A single relay stored by an older version is offered as a list."""
+    hass.config_entries.async_update_entry(init_integration, options={**THERMOSTAT, OPT_THERMOSTAT_RELAY: "1"})
+    await hass.async_block_till_done()
+    result = await hass.config_entries.options.async_init(init_integration.entry_id)
+    result = await hass.config_entries.options.async_configure(result["flow_id"], {**GENERAL, OPT_THERMOSTAT: True})
+    field = next(item for item in result["data_schema"].schema if item == OPT_THERMOSTAT_RELAY)
+    assert field.description == {"suggested_value": ["1"]}

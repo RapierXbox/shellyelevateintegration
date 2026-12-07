@@ -168,12 +168,12 @@ const FINAL_STEPS = ["wait_app", "provision", "config_entry"];
 const TAP_SEQUENCE = ["F", "H", "F", "F", "H", "F", "H", "H"];
 
 /** Step 1 instructions (the user-confirmed ADB steps), as config flow descriptions are written. */
-const ADB_STEPS_MARKDOWN = `ADB has to be enabled once on the display. Home Assistant then installs and sets up everything over the network.
+const ADB_STEPS_MARKDOWN = `Enable ADB once on the display.
 
 1. Connect the display to Wi‑Fi in the Shelly settings under **Network**.
 2. Update the display to the newest Shelly firmware.
 3. In the Shelly settings, open **General → About device** and tap **Firmware** (F) and **Hardware** (H) in this order: **${TAP_SEQUENCE.join(" ")}**
-4. In the Android **Developer options**, enable only **ADB debugging** and **ADB over Wi‑Fi** (port 5555). On newer Shelly firmware, also turn on **ADB - WiFi** in the Shelly developer settings (it shows the display's address with port 5555). Note the IP address of the display.
+4. In the Android **Developer options**, enable **ADB debugging** and **ADB over Wi‑Fi** (port 5555). On newer Shelly firmware also turn on **ADB - WiFi** in the Shelly developer settings.
 5. Enter the IP address below.`;
 
 /** Step states that count as finished for the progress bar. */
@@ -241,33 +241,15 @@ const stepDetail = (ev: StepEvent, current?: string): string | undefined => {
 };
 
 const OPTION_LABELS: Record<string, [string, string?]> = {
-  install_app: ["Install the Shelly Elevate app", "Downloads the version chosen below from GitHub and installs it."],
-  release: [
-    "App version",
-    "Latest installs the newest release of the channel. Pick a version to install exactly that one.",
-  ],
-  firmware_version: [
-    "Firmware for the root install (newer models)",
-    "The signed Shelly firmware the root route rides on. Latest comes from Shelly; a pinned version from the Shelly Elevate archive lets a display stay on its own firmware (a version older than the display is always refused).",
-  ],
-  system_install: [
-    "System install (recommended)",
-    "Installs Shelly Elevate so the stock Shelly app no longer takes over after a restart. Older models (Android 7) get it as a system app with the stock app disabled. Newer models refuse root, so Home Assistant downloads the chosen Shelly firmware (Shelly's current one unless a version is pinned) and uses its update check to install the app as root. The display restarts once. Where neither works, the app is installed the plain way.",
-  ],
-  device_owner: [
-    "Make Shelly Elevate the device owner (newer models, experimental)",
-    "Takes the device owner role from the stock Shelly app, so it can no longer lock the display to itself. The home app stays as it is. Needs an app version with device owner support; older ones are installed without it. Not yet tested on every model.",
-  ],
-  allow_firmware_update: [
-    "Allow a Shelly firmware update (newer models)",
-    "Needed when the display runs an older Shelly firmware than Shelly's current one. If the update check wins over Home Assistant, the display updates to the current firmware instead, and the installation can simply be run again.",
-  ],
-  disable_stock: [
-    "Keep the stock Shelly app in the background",
-    "Keeps the stock Shelly app from covering Shelly Elevate. On Android 11 models (Wall Display XL, X2i and X1i) it stays the home app and is only kept from drawing on top and stopped. On older models it is disabled where Android allows it, which leaves the display without a home app, and otherwise kept from drawing on top.",
-  ],
-  profile_id: ["Settings profile", "Applied to the display after pairing."],
-  dashboard_url: ["Dashboard URL", "The page the display shows, e.g. http://homeassistant.local:8123/lovelace/0"],
+  install_app: ["Install the Shelly Elevate app"],
+  release: ["App version"],
+  firmware_version: ["Shelly firmware"],
+  system_install: ["System install (recommended)", "The display restarts once."],
+  device_owner: ["Device owner (experimental)"],
+  allow_firmware_update: ["Allow a Shelly firmware update", "Needed when the display runs older firmware than Shelly's current one."],
+  disable_stock: ["Keep the stock Shelly app in the background"],
+  profile_id: ["Settings profile"],
+  dashboard_url: ["Dashboard URL"],
 };
 
 /** Form data of the options form (ha-form needs plain values). */
@@ -818,7 +800,7 @@ export class SeInstallTab extends LitElement {
   private _renderAdbSteps() {
     if (isDefined("ha-markdown")) return this._renderDescription(ADB_STEPS_MARKDOWN);
     return html`
-      <p>ADB has to be enabled once on the display. Home Assistant then installs and sets up everything over the network.</p>
+      <p>Enable ADB once on the display.</p>
       <ol>
         <li>Connect the display to Wi‑Fi in the Shelly settings under <b>Network</b>.</li>
         <li>Update the display to the newest Shelly firmware.</li>
@@ -827,9 +809,8 @@ export class SeInstallTab extends LitElement {
           <b>Hardware</b> (H) in this order: <b>${TAP_SEQUENCE.join(" ")}</b>
         </li>
         <li>
-          In the Android <b>Developer options</b>, enable only <b>ADB debugging</b> and <b>ADB over Wi‑Fi</b> (port
-          5555). On newer Shelly firmware, also turn on <b>ADB - WiFi</b> in the Shelly developer settings (it shows
-          the display's address with port 5555). Note the IP address of the display.
+          In the Android <b>Developer options</b>, enable <b>ADB debugging</b> and <b>ADB over Wi‑Fi</b> (port 5555). On
+          newer Shelly firmware also turn on <b>ADB - WiFi</b> in the Shelly developer settings.
         </li>
         <li>Enter the IP address below.</li>
       </ol>
@@ -850,10 +831,7 @@ export class SeInstallTab extends LitElement {
       <ha-card>
         <h1 class="card-header">Revert a display to stock</h1>
         <div class="card-content">
-          <p>
-            Removes Shelly Elevate and everything its installation changed, and gives the display back to the stock Shelly
-            app. Also works for displays that are not in Home Assistant.
-          </p>
+          <p>Removes Shelly Elevate and gives the display back to the stock Shelly app.</p>
         </div>
         <div class="card-actions">
           <ha-button appearance="plain" @click=${this._revert}>Revert a display…</ha-button>
@@ -1097,8 +1075,7 @@ export class SeInstallTab extends LitElement {
   /** the system install was skipped: why and that the app was installed the plain way */
   private _renderFallback(fallback: { error: string; reboot: boolean }) {
     return html`<ha-alert alert-type="warning" title="The system install was skipped">
-      ${fallback.error} Shelly Elevate is installed the plain way instead, so the stock Shelly app may come back to the
-      front after a restart.${fallback.reboot ? " Restart the display before you try the system install again." : ""}
+      ${fallback.error} The app was installed the plain way instead.${fallback.reboot ? " Restart the display before trying again." : ""}
     </ha-alert>`;
   }
 
@@ -1107,14 +1084,14 @@ export class SeInstallTab extends LitElement {
     const name = result.name ?? "The display";
     const warnings = this._provSteps.some((s) => s.status === "warning");
     const text = this._upgrade
-      ? `Shelly Elevate on ${this._upgrade.name} now runs the system install. Its pairing and settings were kept.`
+      ? `${this._upgrade.name} now runs the system install.`
       : this._updated
-      ? `${name} was already set up in Home Assistant. Its address and pairing were updated.`
+      ? `${name} was already set up. Its address and pairing were updated.`
       : result.legacy
         ? `${name} runs the legacy app and was added to Home Assistant.`
         : "Shelly Elevate is installed and paired with Home Assistant.";
     return html`<ha-alert alert-type="success" title="${name} is ready">
-      ${text}${warnings ? " Some optional steps did not work; they are marked under Steps." : ""}
+      ${text}${warnings ? " Some optional steps did not work." : ""}
     </ha-alert>`;
   }
 
@@ -1138,7 +1115,6 @@ export class SeInstallTab extends LitElement {
       <ha-card>
         <h1 class="card-header">Install and pair</h1>
         <div class="card-content">
-          ${this._renderDescription("Home Assistant connects to the display over ADB, installs the app and adds the display.")}
           ${this._hostInput(false, () => this._startProvision())} ${this._renderOptions(false)}
         </div>
         <div class="card-actions split">
@@ -1154,28 +1130,25 @@ export class SeInstallTab extends LitElement {
     const r = check.route;
     if (r.method === "gen1") {
       return r.priv_app
-        ? { text: "Shelly Elevate is a system app on this display already. Running it again reinstalls it.", possible: true }
-        : {
-            text: "Older model: Shelly Elevate becomes a system app and the stock Shelly app is disabled. The display restarts once.",
-            possible: true,
-          };
+        ? { text: "Already a system app. Running it again reinstalls it.", possible: true }
+        : { text: "Older model: becomes a system app. The display restarts once.", possible: true };
     }
     if (r.method === "gen2") {
       const fw = r.stock_version ? ` (Shelly firmware ${r.stock_version})` : "";
       return {
         text: r.device_owner
-          ? `Shelly Elevate is the device owner on this display already${fw}. Running it again reinstalls it.`
-          : `Newer model${fw}: Home Assistant downloads the chosen Shelly firmware and uses its update check to reinstall Shelly Elevate as root. The display restarts once. Pairing and settings are kept.`,
+          ? `Already the device owner${fw}. Running it again reinstalls it.`
+          : `Newer model${fw}. The display restarts once.`,
         possible: true,
       };
     }
     if (r.gen2_script && !r.stock_enabled) {
       return {
-        text: "The firmware update route needs the stock Shelly app, and it is disabled on this display.",
+        text: "Needs the stock Shelly app, which is disabled on this display.",
         possible: false,
       };
     }
-    return { text: "This display takes no system install: it neither allows adb root nor has the firmware update route.", possible: false };
+    return { text: "This display takes no system install.", possible: false };
   }
 
   private _renderUpgradeStage(target: UpgradeTarget) {
@@ -1186,9 +1159,6 @@ export class SeInstallTab extends LitElement {
       <ha-card>
         <h1 class="card-header">Move ${target.name} to the system install</h1>
         <div class="card-content">
-          ${this._renderDescription(
-            "The system install keeps the stock Shelly app from taking over the display after a restart. Shelly Elevate keeps its pairing and settings.",
-          )}
           ${this._upgradeCheckError
             ? html`<ha-alert alert-type="error" title="Could not check the display">
                 ${this._upgradeCheckError}
