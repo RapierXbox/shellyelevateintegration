@@ -1,6 +1,8 @@
 # Test requirements (Python 3.14, Linux; Home Assistant does not run on Windows).
 # pytest-homeassistant is the test package of Home Assistant core, its version is the HA version it pins.
 pytest-homeassistant[bluetooth]==2026.12.1
+# coverage, the old pytest-homeassistant-custom-component brought it along
+pytest-cov==7.1.0
 
 # requirement of the integration (manifest.json)
 adb-shell[async]==0.4.4
