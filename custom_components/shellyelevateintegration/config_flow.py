@@ -19,7 +19,7 @@ from homeassistant.config_entries import (
 from homeassistant.const import CONF_HOST, CONF_PORT
 from homeassistant.core import callback
 from homeassistant.exceptions import HomeAssistantError
-from homeassistant.helpers import instance_id, selector
+from homeassistant.helpers import entity_registry as er, instance_id, selector
 from homeassistant.helpers.aiohttp_client import async_get_clientsession
 from homeassistant.helpers.service_info.zeroconf import ZeroconfServiceInfo
 
@@ -73,10 +73,12 @@ from .const import (
     OPT_THERMOSTAT_MODE,
     OPT_THERMOSTAT_RELAY,
     OPT_THERMOSTAT_SENSOR,
+    OPT_THERMOSTAT_SWITCHES,
     OPT_THERMOSTAT_TOLERANCE,
     OPT_UPDATE_CHANNEL,
     OPT_WATCHDOG,
     PANEL_UNIQUE_ID,
+    THERMOSTAT_SWITCH_DOMAINS,
     UPDATE_CHANNEL_BETA,
     UPDATE_CHANNEL_STABLE,
     is_panel_entry,
@@ -650,10 +652,8 @@ class ShellyElevateIntegrationOptionsFlow(OptionsFlowWithReload):
                 self._options.pop(OPT_HA_LOGIN_USER, None)
             if not user_input.get(OPT_THERMOSTAT):
                 return self.async_create_entry(data=self._options)
-            if (caps := self._capabilities()) is not None and caps.relays == 0:
-                errors[OPT_THERMOSTAT] = "no_relays"  # e.g. the Wall Display D1
-            else:
-                return await self.async_step_thermostat()
+            # a display without relays (the D1) can still switch other entities
+            return await self.async_step_thermostat()
         loaded = self.config_entry.state is ConfigEntryState.LOADED
         schema = vol.Schema(
             {
@@ -701,39 +701,51 @@ class ShellyElevateIntegrationOptionsFlow(OptionsFlowWithReload):
         return None
 
     async def async_step_thermostat(self, user_input: dict[str, Any] | None = None) -> ConfigFlowResult:
-        """Thermostat: relay, temperature source and regulation."""
+        """Thermostat: relays and switches, temperature source and regulation."""
         errors: dict[str, str] = {}
         if user_input is not None:
             caps = self._capabilities()
-            if not user_input.get(OPT_THERMOSTAT_RELAY):
-                errors[OPT_THERMOSTAT_RELAY] = "relay_required"
+            relays = user_input.get(OPT_THERMOSTAT_RELAY) or []
+            switches = user_input.get(OPT_THERMOSTAT_SWITCHES) or []
+            if not relays and not switches:
+                errors["base"] = "switch_required"
             elif user_input[OPT_THERMOSTAT_MIN_TEMP] >= user_input[OPT_THERMOSTAT_MAX_TEMP]:
                 errors["base"] = "invalid_temp_range"
             elif not user_input.get(OPT_THERMOSTAT_SENSOR) and caps is not None and not caps.temperature:
                 # XL, X2i and X1i have no temperature sensor of their own
                 errors[OPT_THERMOSTAT_SENSOR] = "sensor_required"
             else:
-                options = {**self._options, **user_input}
+                # stored even when empty, a missing key means relay 1 for older entries
+                options = {**self._options, **user_input, OPT_THERMOSTAT_RELAY: relays}
+                if not switches:
+                    options.pop(OPT_THERMOSTAT_SWITCHES, None)
                 if not user_input.get(OPT_THERMOSTAT_SENSOR):
                     # empty = the display's own temperature sensor
                     options.pop(OPT_THERMOSTAT_SENSOR, None)
                 return self.async_create_entry(data=options)
-        suggested = dict(self.config_entry.options)
-        if OPT_THERMOSTAT_RELAY in suggested:
-            suggested[OPT_THERMOSTAT_RELAY] = [str(relay) for relay in thermostat_relays(suggested)]
         relays = 2
         if self.config_entry.state is ConfigEntryState.LOADED:
-            relays = max(1, self.config_entry.runtime_data.info.capabilities.relays)
+            relays = self.config_entry.runtime_data.info.capabilities.relays
+        suggested = dict(self.config_entry.options)
+        # relay 1 for a new thermostat and a single relay of an older version as a list
+        suggested[OPT_THERMOSTAT_RELAY] = [str(relay) for relay in thermostat_relays(suggested) if relay < relays]
+        # the own entities of the display are not offered, its relays have their own field
+        registry = er.async_get(self.hass)
+        own = [e.entity_id for e in er.async_entries_for_config_entry(registry, self.config_entry.entry_id)]
+        relay_field: dict[Any, Any] = {}
+        if relays:
+            relay_field[vol.Optional(OPT_THERMOSTAT_RELAY)] = selector.SelectSelector(
+                selector.SelectSelectorConfig(
+                    options=[selector.SelectOptionDict(value=str(idx), label=f"{idx + 1}") for idx in range(relays)],
+                    multiple=True,
+                    mode=selector.SelectSelectorMode.LIST,
+                )
+            )
         schema = vol.Schema(
             {
-                vol.Required(OPT_THERMOSTAT_RELAY, default=["0"]): selector.SelectSelector(
-                    selector.SelectSelectorConfig(
-                        options=[
-                            selector.SelectOptionDict(value=str(idx), label=f"{idx + 1}") for idx in range(relays)
-                        ],
-                        multiple=True,
-                        mode=selector.SelectSelectorMode.LIST,
-                    )
+                **relay_field,
+                vol.Optional(OPT_THERMOSTAT_SWITCHES): selector.EntitySelector(
+                    selector.EntitySelectorConfig(domain=THERMOSTAT_SWITCH_DOMAINS, multiple=True, exclude_entities=own)
                 ),
                 vol.Optional(OPT_THERMOSTAT_SENSOR): selector.EntitySelector(
                     selector.EntitySelectorConfig(domain="sensor", device_class="temperature")

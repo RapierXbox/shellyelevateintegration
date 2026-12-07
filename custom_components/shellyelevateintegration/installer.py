@@ -83,8 +83,8 @@ class ProvisionOptions:
     """Install as a system app (older models) or as root via the firmware update path (newer models).
 
     Falls back to a plain app install where neither works (see adb/system.py)."""
-    device_owner: bool = False
-    """Newer models: make Shelly Elevate the device owner instead of the stock app (opt in, like install.py)."""
+    device_owner: bool = True
+    """Newer models: make Shelly Elevate the device owner instead of the stock app (the revert gives it back)."""
     allow_firmware_update: bool = False
     """Newer models: the run may update the Shelly firmware when the display is behind Shelly's current one."""
     firmware_version: str | None = None
@@ -96,7 +96,7 @@ class UpgradeOptions:
     """Move an installed display to the system install."""
 
     entry_id: str
-    device_owner: bool = False
+    device_owner: bool = True
     allow_firmware_update: bool = False
     firmware_version: str | None = None
     adb_port: int = steps.ADB_PORT

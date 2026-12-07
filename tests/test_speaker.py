@@ -11,8 +11,8 @@ from homeassistant.components.assist_pipeline import PipelineEvent, PipelineEven
 from homeassistant.core import HomeAssistant
 from homeassistant.helpers import entity_registry as er
 import pytest
-from pytest_homeassistant_custom_component.common import MockConfigEntry
-from pytest_homeassistant_custom_component.typing import WebSocketGenerator
+from pytest_homeassistant.common import MockConfigEntry
+from pytest_homeassistant.typing import WebSocketGenerator
 
 from custom_components.shellyelevateintegration.api import CHANNEL_AUDIO
 from custom_components.shellyelevateintegration.assist_satellite import (

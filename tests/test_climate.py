@@ -20,7 +20,7 @@ from homeassistant.const import ATTR_ENTITY_ID, ATTR_TEMPERATURE, ATTR_UNIT_OF_M
 from homeassistant.core import HomeAssistant, State
 from homeassistant.helpers import entity_registry as er
 import pytest
-from pytest_homeassistant_custom_component.common import (
+from pytest_homeassistant.common import (
     MockConfigEntry,
     async_fire_time_changed,
     mock_restore_cache,
@@ -33,12 +33,15 @@ from custom_components.shellyelevateintegration.const import (
     OPT_THERMOSTAT_MODE,
     OPT_THERMOSTAT_RELAY,
     OPT_THERMOSTAT_SENSOR,
+    OPT_THERMOSTAT_SWITCHES,
     OPT_THERMOSTAT_TOLERANCE,
 )
 
 from .common import FakeDisplay, entity_id
 
 SENSOR = "sensor.living_room_temperature"
+HEATER = "switch.floor_heater"
+BOOST = "input_boolean.boost"
 
 
 async def _setup(hass: HomeAssistant, entry: MockConfigEntry, **options: Any) -> str | None:
@@ -378,3 +381,102 @@ async def test_humidity_unknown(hass: HomeAssistant, display: FakeDisplay, mock_
     await _call(hass, "set_hvac_mode", climate, **{ATTR_HVAC_MODE: HVACMode.HEAT})
     assert _relay_commands(display) == []
     assert entity_id(hass, CLIMATE_DOMAIN, "thermostat") == climate
+
+
+def _mock_switches(hass: HomeAssistant) -> list[tuple[str, str]]:
+    """Turn on and off of the switch and input_boolean domains, recorded as (service, entity)."""
+    recorded: list[tuple[str, str]] = []
+
+    async def record(call: Any) -> None:
+        recorded.append((call.service, call.data[ATTR_ENTITY_ID]))
+
+    for domain in ("switch", "input_boolean"):
+        for service in ("turn_on", "turn_off"):
+            hass.services.async_register(domain, service, record)
+    return recorded
+
+
+async def test_switches(hass: HomeAssistant, display: FakeDisplay, mock_config_entry: MockConfigEntry) -> None:
+    """Entities of any integration switch along with the relays and only the ones that differ get a call."""
+    hass.states.async_set(HEATER, "off")
+    hass.states.async_set(BOOST, "on")
+    climate = await _setup(hass, mock_config_entry, **{OPT_THERMOSTAT_SWITCHES: [HEATER, BOOST]})
+    calls = _mock_switches(hass)
+    assert hass.states.get(climate).attributes["switches"] == [HEATER, BOOST]
+
+    await _call(hass, "set_temperature", climate, **{ATTR_TEMPERATURE: 23, ATTR_HVAC_MODE: HVACMode.HEAT})
+    assert _relay_commands(display) == [True]
+    assert calls == [("turn_on", HEATER)]
+    display.client.push_state({"relay.0": True})
+    await hass.async_block_till_done()
+    # the heater does not report on yet so the thermostat is not fully on and asks again
+    assert calls == [("turn_on", HEATER), ("turn_on", HEATER)]
+    hass.states.async_set(HEATER, "on")
+    await hass.async_block_till_done()
+    assert hass.states.get(climate).attributes[ATTR_HVAC_ACTION] == HVACAction.HEATING
+    assert len(calls) == 2
+
+    display.client.push_state({"temperature": 23.4})
+    await hass.async_block_till_done()
+    assert calls[2:] == [("turn_off", HEATER), ("turn_off", BOOST)]
+    await _call(hass, "turn_off", climate)
+    # off switches everything off once whatever it reports
+    assert calls[4:] == [("turn_off", HEATER), ("turn_off", BOOST)]
+
+
+async def test_switches_only(hass: HomeAssistant, display: FakeDisplay, mock_config_entry: MockConfigEntry) -> None:
+    """A display without relays (the D1) can still be a thermostat for other switches."""
+    display.info["capabilities"] |= {"relays": 0, "inputs": 0, "optional_relays_from": None}
+    hass.states.async_set(HEATER, "off")
+    climate = await _setup(hass, mock_config_entry, **{OPT_THERMOSTAT_RELAY: [], OPT_THERMOSTAT_SWITCHES: [HEATER]})
+    calls = _mock_switches(hass)
+    assert hass.states.get(climate).attributes["relays"] == []
+    await _call(hass, "set_temperature", climate, **{ATTR_TEMPERATURE: 23, ATTR_HVAC_MODE: HVACMode.HEAT})
+    assert calls == [("turn_on", HEATER)]
+    assert _relay_commands(display) == []
+
+
+async def test_switches_display_lost(
+    hass: HomeAssistant, display: FakeDisplay, mock_config_entry: MockConfigEntry
+) -> None:
+    """Without the display its reading is gone so the switches go off and its relays are left alone."""
+    hass.states.async_set(HEATER, "off")
+    climate = await _setup(hass, mock_config_entry, **{OPT_THERMOSTAT_SWITCHES: [HEATER]})
+    calls = _mock_switches(hass)
+    await _call(hass, "set_temperature", climate, **{ATTR_TEMPERATURE: 25, ATTR_HVAC_MODE: HVACMode.HEAT})
+    display.client.push_state({"relay.0": True})
+    hass.states.async_set(HEATER, "on")
+    await hass.async_block_till_done()
+    relays, switched = len(_relay_commands(display)), len(calls)
+    assert calls[-1] == ("turn_on", HEATER)
+
+    display.client.set_available(False)
+    await hass.async_block_till_done()
+    assert calls[switched:] == [("turn_off", HEATER)]
+    assert len(_relay_commands(display)) == relays
+    hass.states.async_set(HEATER, "off")
+    await hass.async_block_till_done()
+    assert len(calls) == switched + 1
+
+
+async def test_switches_external_sensor_without_display(
+    hass: HomeAssistant, display: FakeDisplay, mock_config_entry: MockConfigEntry, caplog: pytest.LogCaptureFixture
+) -> None:
+    """With another sensor the switches keep regulating while the display is away, a failing call is only logged."""
+    hass.states.async_set(SENSOR, "22.0", {ATTR_UNIT_OF_MEASUREMENT: "°C"})
+    hass.states.async_set(HEATER, "off")
+    climate = await _setup(
+        hass,
+        mock_config_entry,
+        **{OPT_THERMOSTAT_SENSOR: SENSOR, OPT_THERMOSTAT_SWITCHES: [HEATER, "fan.missing"]},
+    )
+    calls = _mock_switches(hass)
+    await _call(hass, "set_temperature", climate, **{ATTR_TEMPERATURE: 21, ATTR_HVAC_MODE: HVACMode.HEAT})
+    assert calls == []
+    display.client.set_available(False)
+    await hass.async_block_till_done()
+    hass.states.async_set(SENSOR, "19.0", {ATTR_UNIT_OF_MEASUREMENT: "°C"})
+    await hass.async_block_till_done()
+    assert calls == [("turn_on", HEATER)]
+    assert _relay_commands(display) == []
+    assert "could not switch fan.missing" in caplog.text

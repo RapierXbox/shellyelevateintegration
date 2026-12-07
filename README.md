@@ -4,7 +4,7 @@ Home Assistant integration for Shelly Wall Displays running [ShellyElevate](http
 
 Every display shows up as one device with its relays, sensors, screen, media player, voice
 assistant and Bluetooth proxy. You can also back up and copy display settings, update the app,
-and use a display relay as a thermostat. The sidebar panel lets you install ShellyElevate on a
+and run a thermostat on the display relays or any other switch. The sidebar panel lets you install ShellyElevate on a
 new display over ADB, or put a display back to the stock Shelly app.
 
 The display still works fine without Home Assistant.
@@ -53,8 +53,8 @@ longer takes over the display after a restart:
 - Older models (Android 7) allow `adb root`. The app becomes a system app and the stock app is
   disabled.
 - Newer models (XL, X2i, X1i, U1, D1) refuse root. Home Assistant downloads the current Shelly
-  firmware from Shelly and uses the display's own update check to install the app as root. It
-  can also make ShellyElevate the device owner instead of the stock app. The display restarts
+  firmware from Shelly and uses the display's own update check to install the app as root and,
+  by default, make ShellyElevate the device owner instead of the stock app. The display restarts
   once and must not be unplugged meanwhile. If the display runs an older Shelly firmware than
   Shelly's current one, update it first or allow the firmware update in the options.
 
@@ -106,7 +106,7 @@ feature is turned on:
 - Bluetooth proxy: the display forwards Bluetooth advertisements to Home Assistant
 - Screenshots as an image entity (taken by the app, or over ADB where it cannot), a restart app
   button, and an update entity for the ShellyElevate app
-- A thermostat that switches a relay (see Options)
+- A thermostat that switches display relays and other switches (see Options)
 
 Turning media, the voice assistant, the Bluetooth proxy or MQTT off on the display removes their
 entities, turning them on adds them again. Entities of other settings, such as the screensaver,
@@ -140,14 +140,15 @@ Settings → Devices & services → Shelly Elevate → Configure on a display:
 | Option | Description |
 | --- | --- |
 | Show relays as lights | Creates the relays as light entities instead of switches. |
-| Create a thermostat | Creates a thermostat that switches a relay of the display based on the temperature. |
+| Create a thermostat | Creates a thermostat that switches relays of the display or other switches based on the temperature. |
 | Back up settings automatically | Takes a snapshot of the display settings after every change. |
 | Number of backups to keep | Older automatic backups are removed first, named backups are kept longest. |
 | Update channel | Stable, or beta to also get pre-releases of the app. |
 | Use ADB (port 5555) | Lets Home Assistant install and update the app, take screenshots and rescue the display over ADB. ADB over Wi-Fi must stay on. |
 | Restart the app automatically | Restarts the app over ADB when it stops responding (needs ADB). |
 
-With the thermostat turned on, a second page asks for the relay, the temperature sensor (the
+With the thermostat turned on, a second page asks for the relays, other switches (switches,
+lights, fans or helpers of any integration), the temperature sensor (the
 display's own sensor if left empty), heat or cool, the tolerance around the target temperature,
 the minimum time between two switching operations, and the lowest and highest target
 temperature. The control loop runs in Home Assistant.
@@ -206,9 +207,10 @@ thermostat.
   display, and so do screenshots on displays where the app cannot take them itself.
 - The system install on newer models needs the stock Shelly app installed and enabled, and
   Home Assistant needs internet access to download the Shelly firmware. Reverting a display
-  where ShellyElevate is the device owner runs the same firmware route again.
+  where ShellyElevate is the device owner runs the same firmware route again and gives the role
+  back to the stock app.
 - Displays without their own temperature sensor (XL, X2i, X1i) need another temperature sensor
-  for the thermostat. The D1 has no relays and cannot be a thermostat.
+  for the thermostat. The D1 has no relays, its thermostat can only switch other entities.
 
 ## Troubleshooting
 

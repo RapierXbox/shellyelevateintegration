@@ -11,7 +11,7 @@ from homeassistant.core import HomeAssistant
 from homeassistant.exceptions import HomeAssistantError
 from homeassistant.util import dt as dt_util
 import pytest
-from pytest_homeassistant_custom_component.common import MockConfigEntry, async_fire_time_changed
+from pytest_homeassistant.common import MockConfigEntry, async_fire_time_changed
 
 from custom_components.shellyelevateintegration.api import SettingDef, ShellyElevateIntegrationConnectionError
 from custom_components.shellyelevateintegration.const import OPT_AUTO_BACKUP

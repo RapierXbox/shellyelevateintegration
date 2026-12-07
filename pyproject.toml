@@ -21,6 +21,9 @@ combine-as-imports = true
 testpaths = ["tests"]
 asyncio_mode = "auto"
 asyncio_default_fixture_loop_scope = "function"
+# home assistant installs its httpx alias before respx is imported
+addopts = "-p no:respx"
+pythonpath = ["."]
 filterwarnings = ["ignore::DeprecationWarning:adb_shell.*"]
 
 [tool.coverage.run]

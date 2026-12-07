@@ -170,11 +170,10 @@ const TAP_SEQUENCE = ["F", "H", "F", "F", "H", "F", "H", "H"];
 /** Step 1 instructions (the user-confirmed ADB steps), as config flow descriptions are written. */
 const ADB_STEPS_MARKDOWN = `Enable ADB once on the display.
 
-1. Connect the display to Wi‑Fi in the Shelly settings under **Network**.
-2. Update the display to the newest Shelly firmware.
-3. In the Shelly settings, open **General → About device** and tap **Firmware** (F) and **Hardware** (H) in this order: **${TAP_SEQUENCE.join(" ")}**
-4. In the Android **Developer options**, enable **ADB debugging** and **ADB over Wi‑Fi** (port 5555). On newer Shelly firmware also turn on **ADB - WiFi** in the Shelly developer settings.
-5. Enter the IP address below.`;
+1. Connect Wi‑Fi (**Network**) and update the Shelly firmware.
+2. In **General → About device** tap **Firmware** (F) and **Hardware** (H): **${TAP_SEQUENCE.join(" ")}**
+3. In **Developer options** enable **ADB debugging** and **ADB over Wi‑Fi**. Newer firmware also needs **ADB - WiFi** in the Shelly developer settings.
+4. Enter the IP address below.`;
 
 /** Step states that count as finished for the progress bar. */
 const FINISHED = new Set<StepState["status"]>(["done", "failed", "warning", "skipped"]);
@@ -222,7 +221,7 @@ const stepDetail = (ev: StepEvent, current?: string): string | undefined => {
       return parts.filter(Boolean).join(" · ") || current;
     }
     case "route_check:done":
-      return ev.method ? METHOD_LABELS[ev.method] : "No system install possible, the app is installed the plain way";
+      return ev.method ? METHOD_LABELS[ev.method] : "Not possible, plain install instead";
     case "firmware:done":
       return ev.version ? `Shelly firmware ${ev.version}${ev.installed && ev.installed !== ev.version ? `, display runs ${ev.installed}` : ""}` : current;
     case "download:running":
@@ -244,10 +243,10 @@ const OPTION_LABELS: Record<string, [string, string?]> = {
   install_app: ["Install the Shelly Elevate app"],
   release: ["App version"],
   firmware_version: ["Shelly firmware"],
-  system_install: ["System install (recommended)", "The display restarts once."],
-  device_owner: ["Device owner (experimental)"],
-  allow_firmware_update: ["Allow a Shelly firmware update", "Needed when the display runs older firmware than Shelly's current one."],
-  disable_stock: ["Keep the stock Shelly app in the background"],
+  system_install: ["System install (recommended)", "Restarts the display once."],
+  device_owner: ["Device owner"],
+  allow_firmware_update: ["Allow a Shelly firmware update", "Needed on older firmware."],
+  disable_stock: ["Keep the stock app in the background"],
   profile_id: ["Settings profile"],
   dashboard_url: ["Dashboard URL"],
 };
@@ -351,7 +350,7 @@ export class SeInstallTab extends LitElement {
       profile_id: null,
       dashboard_url: null,
       system_install: true,
-      device_owner: false,
+      device_owner: true,
       allow_firmware_update: false,
       firmware_version: null,
     };
@@ -366,7 +365,7 @@ export class SeInstallTab extends LitElement {
     this._upgrade = null;
     this._upgradeCheck = null;
     this._upgradeCheckError = "";
-    this._upgradeOpts = { device_owner: false, allow_firmware_update: false, firmware_version: null };
+    this._upgradeOpts = { device_owner: true, allow_firmware_update: false, firmware_version: null };
     this._fallback = null;
   }
 
@@ -465,7 +464,7 @@ export class SeInstallTab extends LitElement {
     this._stage = "provision";
     this._upgradeCheck = null;
     this._upgradeCheckError = "";
-    this._upgradeOpts = { device_owner: false, allow_firmware_update: false, firmware_version: null };
+    this._upgradeOpts = { device_owner: true, allow_firmware_update: false, firmware_version: null };
     // after every await: a reply for a screen that was left or replaced meanwhile is dropped
     const current = () => seq === this._upgradeSeq && this._upgrade === target;
     await this._loadFirmware();
@@ -515,7 +514,7 @@ export class SeInstallTab extends LitElement {
     if (this._rootRunning) return;
     const ok = await confirmDialog(this, {
       title: "Cancel the installation?",
-      text: "The running step is stopped. The display may be left half-configured; you can run the installation again.",
+      text: "The display may be left half set up. You can run it again.",
       confirmText: "Cancel installation",
       dismissText: "Keep installing",
       destructive: true,
@@ -802,15 +801,14 @@ export class SeInstallTab extends LitElement {
     return html`
       <p>Enable ADB once on the display.</p>
       <ol>
-        <li>Connect the display to Wi‑Fi in the Shelly settings under <b>Network</b>.</li>
-        <li>Update the display to the newest Shelly firmware.</li>
+        <li>Connect Wi‑Fi (<b>Network</b>) and update the Shelly firmware.</li>
         <li>
-          In the Shelly settings, open <b>General → About device</b> and tap <b>Firmware</b> (F) and
-          <b>Hardware</b> (H) in this order: <b>${TAP_SEQUENCE.join(" ")}</b>
+          In <b>General → About device</b> tap <b>Firmware</b> (F) and <b>Hardware</b> (H):
+          <b>${TAP_SEQUENCE.join(" ")}</b>
         </li>
         <li>
-          In the Android <b>Developer options</b>, enable <b>ADB debugging</b> and <b>ADB over Wi‑Fi</b> (port 5555). On
-          newer Shelly firmware also turn on <b>ADB - WiFi</b> in the Shelly developer settings.
+          In <b>Developer options</b> enable <b>ADB debugging</b> and <b>ADB over Wi‑Fi</b>. Newer firmware also needs
+          <b>ADB - WiFi</b> in the Shelly developer settings.
         </li>
         <li>Enter the IP address below.</li>
       </ol>
@@ -831,7 +829,7 @@ export class SeInstallTab extends LitElement {
       <ha-card>
         <h1 class="card-header">Revert a display to stock</h1>
         <div class="card-content">
-          <p>Removes Shelly Elevate and gives the display back to the stock Shelly app.</p>
+          <p>Removes Shelly Elevate and brings back the stock app.</p>
         </div>
         <div class="card-actions">
           <ha-button appearance="plain" @click=${this._revert}>Revert a display…</ha-button>
@@ -990,7 +988,7 @@ export class SeInstallTab extends LitElement {
           ${this._renderProgressBar()}
           ${state === "error" && this._cancelled
             ? html`<ha-alert alert-type="warning" title="Installation cancelled">
-                The display may be partly set up. You can run the installation again.
+                The display may be partly set up. You can run it again.
               </ha-alert>`
             : nothing}
           ${state === "error" && !this._cancelled
@@ -1004,7 +1002,7 @@ export class SeInstallTab extends LitElement {
           ${this._fallback ? this._renderFallback(this._fallback) : nothing}
           ${state === "done" && result ? this._renderSuccess(result) : nothing}
           ${state === "running"
-            ? html`<ha-alert alert-type="info">Keep this page open until the installation has finished.</ha-alert>`
+            ? html`<ha-alert alert-type="info">Keep this page open until it finishes.</ha-alert>`
             : nothing}
           <div class="panels">
             <ha-expansion-panel
@@ -1058,7 +1056,7 @@ export class SeInstallTab extends LitElement {
           : state === "running"
             ? html`<div class="card-actions">
                 ${this._rootRunning
-                  ? html`<span class="secondary">Installing as root on the display. Do not unplug or restart it.</span>`
+                  ? html`<span class="secondary">Installing as root. Do not unplug the display.</span>`
                   : nothing}
                 <ha-button appearance="plain" variant="danger" ?disabled=${this._rootRunning} @click=${this._askCancel}
                   >Cancel</ha-button
@@ -1075,7 +1073,7 @@ export class SeInstallTab extends LitElement {
   /** the system install was skipped: why and that the app was installed the plain way */
   private _renderFallback(fallback: { error: string; reboot: boolean }) {
     return html`<ha-alert alert-type="warning" title="The system install was skipped">
-      ${fallback.error} The app was installed the plain way instead.${fallback.reboot ? " Restart the display before trying again." : ""}
+      ${fallback.error} Installed the plain way instead.${fallback.reboot ? " Restart the display before trying again." : ""}
     </ha-alert>`;
   }
 
@@ -1086,10 +1084,10 @@ export class SeInstallTab extends LitElement {
     const text = this._upgrade
       ? `${this._upgrade.name} now runs the system install.`
       : this._updated
-      ? `${name} was already set up. Its address and pairing were updated.`
+      ? `${name} was already set up. Address and pairing updated.`
       : result.legacy
         ? `${name} runs the legacy app and was added to Home Assistant.`
-        : "Shelly Elevate is installed and paired with Home Assistant.";
+        : "Installed and paired with Home Assistant.";
     return html`<ha-alert alert-type="success" title="${name} is ready">
       ${text}${warnings ? " Some optional steps did not work." : ""}
     </ha-alert>`;
@@ -1130,21 +1128,21 @@ export class SeInstallTab extends LitElement {
     const r = check.route;
     if (r.method === "gen1") {
       return r.priv_app
-        ? { text: "Already a system app. Running it again reinstalls it.", possible: true }
-        : { text: "Older model: becomes a system app. The display restarts once.", possible: true };
+        ? { text: "Already a system app. Running again reinstalls it.", possible: true }
+        : { text: "Older model: becomes a system app. Restarts once.", possible: true };
     }
     if (r.method === "gen2") {
       const fw = r.stock_version ? ` (Shelly firmware ${r.stock_version})` : "";
       return {
         text: r.device_owner
-          ? `Already the device owner${fw}. Running it again reinstalls it.`
-          : `Newer model${fw}. The display restarts once.`,
+          ? `Already the device owner${fw}. Running again reinstalls it.`
+          : `Newer model${fw}. Restarts once.`,
         possible: true,
       };
     }
     if (r.gen2_script && !r.stock_enabled) {
       return {
-        text: "Needs the stock Shelly app, which is disabled on this display.",
+        text: "Needs the stock Shelly app, which is disabled.",
         possible: false,
       };
     }

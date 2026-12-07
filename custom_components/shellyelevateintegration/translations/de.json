@@ -124,6 +124,7 @@
         "title": "Thermostat",
         "data": {
           "thermostat_relay": "Relais",
+          "thermostat_switches": "Schalter",
           "thermostat_sensor": "Temperatursensor",
           "thermostat_mode": "Modus",
           "thermostat_tolerance": "Toleranz",
@@ -132,6 +133,8 @@
           "thermostat_max_temp": "Maximale Zieltemperatur"
         },
         "data_description": {
+          "thermostat_relay": "Relais dieses Displays.",
+          "thermostat_switches": "Schalter, Lichter, Lüfter oder Helfer beliebiger Integrationen.",
           "thermostat_sensor": "Leer nutzt den Sensor des Displays.",
           "thermostat_tolerance": "Schaltet bei Ziel ± Toleranz.",
           "thermostat_min_cycle": "Mindestzeit zwischen zwei Schaltvorgängen, 0 = aus."
@@ -140,9 +143,8 @@
     },
     "error": {
       "invalid_temp_range": "Die minimale Temperatur muss kleiner als die maximale sein.",
-      "no_relays": "Dieses Display hat kein Relais zum Schalten und kann daher kein Thermostat sein.",
       "sensor_required": "Dieses Display hat keinen Temperatursensor. Wähle einen Temperatursensor aus.",
-      "relay_required": "Wähle mindestens ein Relais aus."
+      "switch_required": "Wähle ein Relais oder einen Schalter."
     },
     "abort": {
       "panel_entry": "Beim Panel gibt es nichts einzustellen."

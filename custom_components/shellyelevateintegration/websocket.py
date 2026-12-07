@@ -666,7 +666,7 @@ async def ws_installer_info(hass: HomeAssistant, connection: ActiveConnection, m
         vol.Optional("profile_id"): vol.Any(str, None),
         vol.Optional("dashboard_url"): vol.Any(str, None),
         vol.Optional("system_install", default=True): bool,
-        vol.Optional("device_owner", default=False): bool,
+        vol.Optional("device_owner", default=True): bool,
         vol.Optional("allow_firmware_update", default=False): bool,
         vol.Optional("firmware_version", default=None): vol.Any(None, str),
     }
@@ -725,7 +725,7 @@ async def ws_firmware_options(hass: HomeAssistant, connection: ActiveConnection,
     {
         vol.Required("type"): f"{DOMAIN}/installer/upgrade",
         vol.Required("entry_id"): str,
-        vol.Optional("device_owner", default=False): bool,
+        vol.Optional("device_owner", default=True): bool,
         vol.Optional("allow_firmware_update", default=False): bool,
         vol.Optional("firmware_version", default=None): vol.Any(None, str),
     }

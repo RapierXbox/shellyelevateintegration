@@ -12,11 +12,11 @@ from homeassistant.const import CONF_HOST, CONF_PORT
 from homeassistant.core import HomeAssistant
 from homeassistant.setup import async_setup_component
 import pytest
-from pytest_homeassistant_custom_component.common import MockConfigEntry
+from pytest_homeassistant.common import MockConfigEntry
 
 # pytest-aiohttp has an aiohttp_client too and the plugin load order picks the winner;
 # only this one keeps the router open for views registered after the client started (websocket_api)
-from pytest_homeassistant_custom_component.plugins import aiohttp_client  # noqa: F401
+from pytest_homeassistant.plugins import aiohttp_client  # noqa: F401
 
 from custom_components.shellyelevateintegration.adb.apk import _CACHE, AppRelease
 from custom_components.shellyelevateintegration.adb.manager import PermissionGrant
@@ -71,11 +71,6 @@ RELEASES = [
         published="2026-06-09T09:00:00Z",
     ),
 ]
-
-
-@pytest.fixture(autouse=True)
-def auto_enable_custom_integrations(enable_custom_integrations: None) -> None:
-    """Load the custom integration."""
 
 
 @pytest.fixture(autouse=True)

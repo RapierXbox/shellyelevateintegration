@@ -10,7 +10,7 @@ from aiohttp import ClientError, web
 from homeassistant.core import HomeAssistant
 from homeassistant.exceptions import HomeAssistantError
 import pytest
-from pytest_homeassistant_custom_component.test_util.aiohttp import AiohttpClientMocker
+from pytest_homeassistant.test_util.aiohttp import AiohttpClientMocker
 
 from custom_components.shellyelevateintegration.adb.apk import (
     _CACHE,

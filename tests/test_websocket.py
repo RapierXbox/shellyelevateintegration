@@ -11,8 +11,8 @@ from homeassistant.core import HomeAssistant
 from homeassistant.exceptions import HomeAssistantError
 from homeassistant.setup import async_setup_component
 import pytest
-from pytest_homeassistant_custom_component.common import MockConfigEntry
-from pytest_homeassistant_custom_component.typing import WebSocketGenerator
+from pytest_homeassistant.common import MockConfigEntry
+from pytest_homeassistant.typing import WebSocketGenerator
 
 from custom_components.shellyelevateintegration.api import ShellyElevateIntegrationCommandError
 from custom_components.shellyelevateintegration.const import DOMAIN
@@ -334,6 +334,8 @@ async def test_provision(hass: HomeAssistant, init_integration: MockConfigEntry,
     async def provision(hass: HomeAssistant, options: Any, progress: Any) -> dict[str, Any]:
         assert options.host == "10.0.0.5"
         assert options.channel == "beta"
+        # newer models become the device owner unless the panel turns it off
+        assert options.device_owner is True
         progress("adb_connect", {"status": "done"})
         return {"entry_id": "x"}
 

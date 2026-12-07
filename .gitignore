@@ -28,3 +28,6 @@ desktop.ini
 .coverage.*
 coverage.xml
 htmlcov/
+
+# config dir the pytest-homeassistant hass fixture writes to
+tests/testing_config/

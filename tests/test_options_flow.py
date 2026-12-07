@@ -10,7 +10,7 @@ from homeassistant.core import HomeAssistant
 from homeassistant.data_entry_flow import FlowResultType
 from homeassistant.setup import async_setup_component
 import pytest
-from pytest_homeassistant_custom_component.common import MockConfigEntry
+from pytest_homeassistant.common import MockConfigEntry
 
 from custom_components.shellyelevateintegration.config_flow import ShellyElevateIntegrationConfigFlow
 from custom_components.shellyelevateintegration.const import (
@@ -29,6 +29,7 @@ from custom_components.shellyelevateintegration.const import (
     OPT_THERMOSTAT_MODE,
     OPT_THERMOSTAT_RELAY,
     OPT_THERMOSTAT_SENSOR,
+    OPT_THERMOSTAT_SWITCHES,
     OPT_THERMOSTAT_TOLERANCE,
     OPT_UPDATE_CHANNEL,
     OPT_WATCHDOG,
@@ -109,7 +110,8 @@ async def test_options_not_loaded(hass: HomeAssistant, mock_config_entry: MockCo
 
     result = await hass.config_entries.options.async_configure(result["flow_id"], {**GENERAL, OPT_THERMOSTAT: True})
     assert result["step_id"] == "thermostat"
-    assert _default(result, OPT_THERMOSTAT_RELAY) == ["0"]
+    field = next(item for item in result["data_schema"].schema if item == OPT_THERMOSTAT_RELAY)
+    assert field.description == {"suggested_value": ["0"]}
     result = await hass.config_entries.options.async_configure(result["flow_id"], THERMOSTAT)
     assert result["type"] is FlowResultType.CREATE_ENTRY
     assert OPT_THERMOSTAT_SENSOR not in result["data"]
@@ -163,7 +165,12 @@ async def test_options_thermostat(hass: HomeAssistant, init_integration: MockCon
     result = await hass.config_entries.options.async_configure(
         result["flow_id"], {**THERMOSTAT, OPT_THERMOSTAT_RELAY: []}
     )
-    assert result["errors"] == {OPT_THERMOSTAT_RELAY: "relay_required"}
+    assert result["errors"] == {"base": "switch_required"}
+    # the own entities of the display are not offered as switches
+    switches = next(item for item in result["data_schema"].schema if item == OPT_THERMOSTAT_SWITCHES)
+    excluded = result["data_schema"].schema[switches].config["exclude_entities"]
+    assert excluded
+    assert all(entity.split(".")[1].startswith("shelly_wall_display") for entity in excluded)
 
     result = await hass.config_entries.options.async_configure(
         result["flow_id"], {**THERMOSTAT, OPT_THERMOSTAT_SENSOR: "sensor.living_room"}
@@ -189,13 +196,23 @@ async def test_options_thermostat_needs_sensor(
 async def test_options_thermostat_without_relays(
     hass: HomeAssistant, display: FakeDisplay, mock_config_entry: MockConfigEntry
 ) -> None:
-    """The Wall Display D1 has no relay for a thermostat."""
+    """The Wall Display D1 has no relay field but can switch other entities."""
     display.info["capabilities"] |= {"relays": 0, "inputs": 0, "optional_relays_from": None}
     await setup_entry(hass, mock_config_entry)
     result = await hass.config_entries.options.async_init(mock_config_entry.entry_id)
     result = await hass.config_entries.options.async_configure(result["flow_id"], {**GENERAL, OPT_THERMOSTAT: True})
-    assert result["type"] is FlowResultType.FORM
-    assert result["errors"] == {OPT_THERMOSTAT: "no_relays"}
+    assert result["step_id"] == "thermostat"
+    assert OPT_THERMOSTAT_RELAY not in result["data_schema"].schema
+    thermostat = {key: value for key, value in THERMOSTAT.items() if key != OPT_THERMOSTAT_RELAY}
+    result = await hass.config_entries.options.async_configure(result["flow_id"], thermostat)
+    assert result["errors"] == {"base": "switch_required"}
+    result = await hass.config_entries.options.async_configure(
+        result["flow_id"], {**thermostat, OPT_THERMOSTAT_SWITCHES: ["switch.floor_heater"]}
+    )
+    assert result["type"] is FlowResultType.CREATE_ENTRY
+    assert result["data"][OPT_THERMOSTAT_RELAY] == []
+    assert result["data"][OPT_THERMOSTAT_SWITCHES] == ["switch.floor_heater"]
+    await hass.async_block_till_done()
 
 
 @pytest.mark.usefixtures("adb")

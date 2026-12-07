@@ -124,6 +124,7 @@
         "title": "Thermostat",
         "data": {
           "thermostat_relay": "Relays",
+          "thermostat_switches": "Switches",
           "thermostat_sensor": "Temperature sensor",
           "thermostat_mode": "Mode",
           "thermostat_tolerance": "Tolerance",
@@ -132,6 +133,8 @@
           "thermostat_max_temp": "Maximum target temperature"
         },
         "data_description": {
+          "thermostat_relay": "Relays of this display.",
+          "thermostat_switches": "Switches, lights, fans or helpers of any integration.",
           "thermostat_sensor": "Empty uses the display sensor.",
           "thermostat_tolerance": "Switches at target ± tolerance.",
           "thermostat_min_cycle": "Minimum time between two switches, 0 = off."
@@ -140,9 +143,8 @@
     },
     "error": {
       "invalid_temp_range": "The minimum temperature must be lower than the maximum.",
-      "no_relays": "This display has no relay to switch, so it cannot be a thermostat.",
       "sensor_required": "This display has no temperature sensor. Choose a temperature sensor.",
-      "relay_required": "Select at least one relay."
+      "switch_required": "Select a relay or a switch."
     },
     "abort": {
       "panel_entry": "The panel has no options."

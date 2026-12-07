@@ -9,7 +9,7 @@ from unittest.mock import AsyncMock, MagicMock, patch
 from homeassistant.core import HomeAssistant
 from homeassistant.exceptions import HomeAssistantError
 import pytest
-from pytest_homeassistant_custom_component.common import MockConfigEntry
+from pytest_homeassistant.common import MockConfigEntry
 
 from custom_components.shellyelevateintegration.adb.baseline import async_get_baseline_store
 from custom_components.shellyelevateintegration.adb.manager import AdbError
