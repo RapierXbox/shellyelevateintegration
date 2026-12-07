@@ -33,6 +33,7 @@ PAYLOAD_APK = f"{TMP}/ShellyElevateV2.apk"
 PAYLOAD_ZIP = f"{TMP}/payload.zip"
 OFFICIAL_ZIP = f"{TMP}/official.zip"
 WATCHER_SH = f"{TMP}/watcher.sh"
+WATCHER_OUT = f"{TMP}/watcher.out"
 PAYLOAD_LOG = f"{TMP}/se_payload.log"
 SWAP_LOG = f"{TMP}/se_swap.log"
 ARMED_LOG = f"{TMP}/se_armed.log"
@@ -458,8 +459,17 @@ STOCK_SCRIPT_RUNNING = "pgrep -f 'check_stargate_update[.]sh'"
 WATCHER_RUNNING = "pgrep -f 'watcher[.]sh'"
 STOP_WATCHER = f"pkill -f 'watcher[.]sh' 2>/dev/null; pkill -f 'logcat -s {LOG_TAG[:-1]}[y]' 2>/dev/null; true"
 CLEAN_LOGS = f"rm -f {SWAP_LOG} {ARMED_LOG} {PAYLOAD_LOG}; true"
-START_WATCHER = f"chmod 755 {WATCHER_SH} && /system/bin/sh -c '{WATCHER_SH} >{TMP}/watcher.out 2>&1 &'"
-"""Must be started exactly like this or the watcher dies with the ADB shell."""
+START_WATCHER = (
+    f"chmod 755 {WATCHER_SH}; setsid /system/bin/sh -c '{WATCHER_SH}' >{WATCHER_OUT} 2>&1 </dev/null & sleep 1"
+)
+"""Detach the watcher so it outlives the ADB shell.
+
+The python ADB client closes the shell stream right after the command, and a job sent to the
+background inside sh -c died with it, so the watcher never armed (the adb binary hides this).
+setsid gives it its own session, the outer redirects free the stream and the sleep lets it move to
+init before the stream closes.
+"""
+READ_WATCHER_OUT = f"tail -c 300 {WATCHER_OUT} 2>/dev/null"
 CLEAR_LOGCAT = "logcat -c -b all"
 TRIGGER = f"setprop cloud.shelly.update_arrived {OFFICIAL_ZIP}"
 READ_SWAP = f"cat {SWAP_LOG} 2>/dev/null"
@@ -467,9 +477,7 @@ READ_PAYLOAD = f"cat {PAYLOAD_LOG} 2>/dev/null"
 DISARM = f"rm -f {OFFICIAL_ZIP} {PAYLOAD_ZIP}; setprop cloud.shelly.update_arrived ''"
 DISARM_CHECK = f"ls {OFFICIAL_ZIP} {PAYLOAD_ZIP} 2>/dev/null; getprop cloud.shelly.update_arrived"
 PAYLOAD_PRESENT = f"[ -f {PAYLOAD_ZIP} ] && echo yes || echo no"
-CLEANUP = (
-    f"rm -f {WATCHER_SH} {TMP}/watcher.out {SWAP_LOG} {ARMED_LOG} {PAYLOAD_ZIP} {OFFICIAL_ZIP} {PAYLOAD_APK}; true"
-)
+CLEANUP = f"rm -f {WATCHER_SH} {WATCHER_OUT} {SWAP_LOG} {ARMED_LOG} {PAYLOAD_ZIP} {OFFICIAL_ZIP} {PAYLOAD_APK}; true"
 STOCK_LOG = f"logcat -d -s {LOG_TAG}"
 STOCK_REFUSED = re.compile(r"Refusing to install|Signature mismatch|Verification result: [^1]")
 STOCK_VERIFIED = "Verification result: 1"

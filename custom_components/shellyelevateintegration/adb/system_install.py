@@ -631,7 +631,7 @@ class SystemInstaller:
         await _sh(device, system.START_WATCHER)
         armed = await _poll(lambda: _contains(_sh(device, system.arm_command(marker)), marker), ARM_TIMEOUT)
         if not armed:
-            self._step("arm", "failed", error="the watcher did not come up")
+            self._step("arm", "failed", error=await _watcher_error(device))
             await self._disarm(device)
             raise _error("watcher_failed")
         self._step("arm", "done")
@@ -747,6 +747,17 @@ async def _uncancellable(aw: Any) -> Any:
 
 def _stream(data: bytes) -> io.BytesIO:
     return io.BytesIO(data)
+
+
+async def _watcher_error(device: AdbDevice) -> str:
+    """Why the watcher did not arm, with what it printed."""
+    error = "the watcher did not come up"
+    with contextlib.suppress(Exception):  # only a hint, the disarm after it must still run
+        if await _sh(device, system.WATCHER_RUNNING):
+            error = "the watcher runs but did not see the arm marker"
+        if out := await _sh(device, system.READ_WATCHER_OUT):
+            error = f"{error}: {out}"
+    return error
 
 
 def _tail(text: str, size: int = 500) -> str:

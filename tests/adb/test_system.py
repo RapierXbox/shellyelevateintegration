@@ -178,6 +178,21 @@ def test_watcher_and_arm() -> None:
     assert system.arm_command("SE_ARM_abc").startswith("log -p E -t ShellyWallDisplay SE_ARM_abc")
 
 
+def test_watcher_detached() -> None:
+    """The watcher runs in its own session and holds no part of the shell stream.
+
+    A plain background job inside sh -c dies when the python ADB client closes the stream.
+    """
+    command = system.START_WATCHER
+    assert "setsid /system/bin/sh -c '/data/local/tmp/watcher.sh'" in command
+    # the job is sent to the background outside the quotes with all three streams redirected
+    outside = command.split("'")[-1]
+    assert "</dev/null" in outside
+    assert f">{system.WATCHER_OUT} 2>&1" in outside
+    assert outside.rstrip().endswith("& sleep 1")
+    assert system.WATCHER_OUT in system.CLEANUP
+
+
 def test_apk_has_admin_receiver() -> None:
     """Only app versions with the receiver can be the device owner."""
     assert system.apk_has_admin_receiver(_zip({"classes.dex": b"..LShellyDeviceAdminReceiver;.."}))
