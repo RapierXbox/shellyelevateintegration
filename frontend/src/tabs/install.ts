@@ -166,12 +166,14 @@ const METHOD_LABELS: Record<string, string> = {
 const FINAL_STEPS = ["wait_app", "provision", "config_entry"];
 
 const TAP_SEQUENCE = ["F", "H", "F", "F", "H", "F", "H", "H"];
+// firmware 2.8.4 and newer
+const TAP_SEQUENCE_NEW = ["H", "F", "H", "H", "F", "F", "F", "F"];
 
 /** Step 1 instructions (the user-confirmed ADB steps), as config flow descriptions are written. */
 const ADB_STEPS_MARKDOWN = `Enable ADB once on the display.
 
 1. Connect Wi‑Fi (**Network**) and update the Shelly firmware.
-2. In **General → About device** tap **Firmware** (F) and **Hardware** (H): **${TAP_SEQUENCE.join(" ")}**
+2. In **General → About device** tap **Firmware version** (F) and **Hardware revision** (H): **${TAP_SEQUENCE.join(" ")}**, on firmware 2.8.4 and newer **${TAP_SEQUENCE_NEW.join(" ")}**. Keep each tap under 2 s apart.
 3. In **Developer options** enable **ADB debugging** and **ADB over Wi‑Fi**. Newer firmware also needs **ADB - WiFi** in the Shelly developer settings.
 4. Enter the IP address below.`;
 
@@ -803,8 +805,9 @@ export class SeInstallTab extends LitElement {
       <ol>
         <li>Connect Wi‑Fi (<b>Network</b>) and update the Shelly firmware.</li>
         <li>
-          In <b>General → About device</b> tap <b>Firmware</b> (F) and <b>Hardware</b> (H):
-          <b>${TAP_SEQUENCE.join(" ")}</b>
+          In <b>General → About device</b> tap <b>Firmware version</b> (F) and <b>Hardware revision</b> (H):
+          <b>${TAP_SEQUENCE.join(" ")}</b>, on firmware 2.8.4 and newer <b>${TAP_SEQUENCE_NEW.join(" ")}</b>. Keep each
+          tap under 2 s apart.
         </li>
         <li>
           In <b>Developer options</b> enable <b>ADB debugging</b> and <b>ADB over Wi‑Fi</b>. Newer firmware also needs
