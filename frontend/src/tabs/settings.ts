@@ -548,7 +548,6 @@ export class SeSettingsTab extends LitElement {
   private _wakeWordDialog(busy: boolean): DialogContent {
     const f = this._wakeFilter.trim().toLowerCase();
     const all = this._wakeModels ?? [];
-    // installed first, then the rest by name
     const versionChips = [...new Set(all.map((m) => m.version))]
       .sort((a, b) => a - b)
       .map((v) => ({ id: `v${v}`, label: `V${v}`, group: "version", test: (m: WakeWordModel) => m.version === v }));
@@ -561,6 +560,7 @@ export class SeSettingsTab extends LitElement {
     const matches = all
       .filter((m) => !f || m.phrase.toLowerCase().includes(f) || m.stem.includes(f))
       .filter((m) => [...groups.values()].every((tests) => tests.some((t) => t(m))))
+      // installed first, then the rest by name
       .sort((a, b) => Number(b.installed) - Number(a.installed) || a.phrase.localeCompare(b.phrase));
     const shown = matches.slice(0, WAKE_WORD_ROWS);
     const rows = shown.map(
@@ -589,7 +589,7 @@ export class SeSettingsTab extends LitElement {
       title: "Download a wake word",
       body: html`<div class="stack">
         <ha-input
-          .placeholder=${`Search ${plural(all.length, "wake word")}`}
+          .placeholder=${`Search ${plural(all.filter((m) => m.latest).length, "wake word")}`}
           .value=${this._wakeFilter}
           @input=${(e: Event) => (this._wakeFilter = inputValue(e))}
         ></ha-input>

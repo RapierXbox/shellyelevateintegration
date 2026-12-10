@@ -120,10 +120,14 @@ class DeviceInfo:
         if not isinstance(caps, dict):
             caps = {}
         capabilities = Capabilities.from_dict(caps)
+        reported = dict(caps)
         known = MODELS.get(str(data.get("codename") or "").upper())
         if known:
             # older apps report the four xl buttons on the x1i too
             capabilities.buttons = min(capabilities.buttons, known[4])
+            if "buttons" in reported:
+                # the schema requires read the reported value so it gets the same clamp
+                reported["buttons"] = capabilities.buttons
         return cls(
             device_id=data["id"],
             name=data.get("name") or DEFAULT_NAME,
@@ -135,7 +139,7 @@ class DeviceInfo:
             android=data.get("android"),
             privileged=bool(data.get("privileged")),
             capabilities=capabilities,
-            reported_capabilities=dict(caps),
+            reported_capabilities=reported,
         )
 
     def as_dict(self) -> dict[str, Any]:

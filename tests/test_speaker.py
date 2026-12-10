@@ -24,6 +24,7 @@ from custom_components.shellyelevateintegration.const import DOMAIN
 from custom_components.shellyelevateintegration.device import ShellyElevateIntegrationDevice
 from custom_components.shellyelevateintegration.speakers import (
     EVENT_VOICE_COMMAND,
+    NAME_MAX,
     NOTES_MAX,
     SPEAKER_UNKNOWN,
     STORAGE_KEY,
@@ -475,7 +476,7 @@ async def test_tracker_edges(hass: HomeAssistant, speaker_display: FakeDisplay) 
     assert tracker.turn.stage == "none"
     tracker.start(5, continued=True)
     assert tracker.turn.stage == "none"
-    tracker.set_session(9)
+    tracker.set_session(4)
     assert tracker.turn.session == 5
     tracker.on_result({"session": 5, "status": "none"}, "wake")
     assert tracker.turn.stage == "none"
@@ -493,6 +494,31 @@ async def test_tracker_edges(hass: HomeAssistant, speaker_display: FakeDisplay) 
     tracker.on_result({"session": 7, **MARTIN}, "wake")
     assert tracker.payload()["calendar"] is None
     assert tracker.prompt() == "The person speaking is Martin (person.martin)."
+
+    # names come from the display: one short line in the prompt
+    tracker.on_result({"session": 8, **MARTIN, "name": "Mar\ntin " + "x" * 100, "person": " person.m\n"}, "wake")
+    assert tracker.prompt() == f"The person speaking is Mar tin {'x' * (NAME_MAX - 8)} (person.m)."
+    tracker.on_result({"session": 9, **MARTIN, "name": " \n "}, "wake")
+    assert tracker.prompt() == SPEAKER_UNKNOWN
+
+
+async def test_late_result_before_the_follow_up_session(hass: HomeAssistant, speaker_display: FakeDisplay) -> None:
+    """A late final result of the turn before does not keep a follow up from its own session."""
+    tracker = _tracker(hass)
+    commands = _voice_commands(hass)
+    tracker.start(10)
+    tracker.on_result({"session": 10, **MARTIN}, "final")
+    tracker.on_conversation("c1")
+    tracker.start(None, continued=True)
+    # the final of session 10 again before voice.start answered with 11
+    tracker.on_result({"session": 10, **MARTIN}, "final")
+    tracker.set_session(11)
+    assert tracker.turn.session == 11
+    tracker.on_transcript("and tomorrow")
+    tracker.on_result({"session": 11, **ANNA}, "final")
+    await hass.async_block_till_done()
+    assert (tracker.turn.conversation_id, tracker.turn.text, tracker.turn.name) == ("c1", "and tomorrow", "Anna")
+    assert [(c["name"], c["text"]) for c in commands] == [("Martin", "and tomorrow"), ("Anna", "and tomorrow")]
 
 
 async def test_profiles(

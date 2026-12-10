@@ -1334,7 +1334,7 @@ var e=globalThis,t=e.ShadowRoot&&(e.ShadyCSS===void 0||e.ShadyCSS.nativeShadow)&
         ${e.label}
       </button>`;return{title:`Download a wake word`,body:m`<div class="stack">
         <ha-input
-          .placeholder=${`Search ${K(n.length,`wake word`)}`}
+          .placeholder=${`Search ${K(n.filter(e=>e.latest).length,`wake word`)}`}
           .value=${this._wakeFilter}
           @input=${e=>this._wakeFilter=j(e)}
         ></ha-input>

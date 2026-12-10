@@ -43,6 +43,8 @@ TURN_KEY: Final = "speaker.turn"
 
 PROFILE_FIELDS: Final = ("calendar", "media_player", "language", "notes")
 NOTES_MAX: Final = 200
+# names come from the display so the prompt only takes one short line of them
+NAME_MAX: Final = 64
 
 SPEAKER_UNKNOWN: Final = "The person speaking could not be identified."
 
@@ -82,6 +84,11 @@ def _clean(fields: dict[str, Any]) -> dict[str, str]:
         if value:
             out[key] = value
     return out
+
+
+def _one_line(value: str | None, limit: int = NAME_MAX) -> str:
+    """A display supplied value as one short line for the prompt."""
+    return " ".join(str(value or "").split())[:limit].rstrip()
 
 
 class SpeakerProfiles:
@@ -145,23 +152,32 @@ async def async_prune_profiles(hass: HomeAssistant, profiles: SpeakerProfiles) -
 
     A display that is not loaded or not reachable could still have one, so nothing is dropped then.
     """
-    known: set[str] = set()
+    devices: list[ShellyElevateIntegrationDevice] = []
     for entry in hass.config_entries.async_entries(DOMAIN):
         if is_panel_entry(entry):
             continue
         if entry.state is not ConfigEntryState.LOADED:
             return []
         device: ShellyElevateIntegrationDevice = entry.runtime_data
-        if device.legacy or not device.info.capabilities.voice:
-            continue
+        if not device.legacy and device.info.capabilities.voice:
+            devices.append(device)
+
+    async def _ids(device: ShellyElevateIntegrationDevice) -> set[str] | None:
         try:
             listing = await device.client.command("speaker.list")
         except ShellyElevateIntegrationError as err:
             if isinstance(err, ShellyElevateIntegrationCommandError) and err.code in ("unsupported", "unknown_action"):
-                continue  # an app without speaker recognition
-            _LOGGER.debug("Keeping speaker profiles, %s did not list its speakers: %s", entry.title, err)
+                return set()  # an app without speaker recognition
+            _LOGGER.debug("Keeping speaker profiles, %s did not list its speakers: %s", device.entry.title, err)
+            return None
+        return {s["id"] for s in listing.get("speakers", []) if isinstance(s, dict) and s.get("id")}
+
+    # all at once so one slow display does not hold up the panel for each of the others
+    known: set[str] = set()
+    for ids in await asyncio.gather(*(_ids(device) for device in devices)):
+        if ids is None:
             return []
-        known.update(s["id"] for s in listing.get("speakers", []) if isinstance(s, dict) and s.get("id"))
+        known |= ids
     return profiles.prune(known)
 
 
@@ -188,8 +204,11 @@ class SpeakerTracker:
 
     @callback
     def set_session(self, session: int) -> None:
-        """The display answered voice.start with the session of a turn started without one."""
-        if self.turn is not None and self.turn.session is None:
+        """The display answered voice.start with the session of a turn started without one.
+
+        A late result of the turn before may have taken the turn meanwhile; the new session still wins.
+        """
+        if self.turn is not None and (self.turn.session is None or self.turn.session < session):
             self.turn = replace(self.turn, session=session)
 
     @callback
@@ -269,9 +288,11 @@ class SpeakerTracker:
     def prompt(self) -> str:
         """One line for the conversation agent about who speaks."""
         turn = self.turn
-        if turn is None or not turn.speaker_id or not turn.name:
+        name = _one_line(turn.name) if turn is not None else ""
+        if turn is None or not turn.speaker_id or not name:
             return SPEAKER_UNKNOWN
-        line = f"The person speaking is {turn.name}" + (f" ({turn.person})." if turn.person else ".")
+        person = _one_line(turn.person)
+        line = f"The person speaking is {name}" + (f" ({person})." if person else ".")
         profile = self.profile(turn.speaker_id)
         links = [
             f"their {label} is {profile[key]}"

@@ -121,11 +121,13 @@ class LegacyClient(ShellyElevateIntegrationApi):
         # don't pretend to know its SKU.
         known = MODELS.get(codename)
         sku, _name, relays, inputs, buttons, proximity, power_button = known or MODELS["STARGATE"]
+        reported_buttons = _int(root.get("numOfButtons"), buttons)
         caps = Capabilities(
             relays=relays,
             optional_relays_from=1 if codename in POWER_BASE_MODELS else None,
             inputs=_int(root.get("numOfInputs"), inputs),
-            buttons=_int(root.get("numOfButtons"), buttons),
+            # older apps report the four xl buttons on the x1i too
+            buttons=min(reported_buttons, buttons) if known else reported_buttons,
             proximity=str(root.get("proximity", proximity)).lower() == "true",
             power_button=power_button,
             speaker=True,
