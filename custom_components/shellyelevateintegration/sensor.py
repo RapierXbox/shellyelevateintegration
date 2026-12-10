@@ -29,6 +29,7 @@ from .entity import (
     has_cap,
     has_state,
 )
+from .speakers import TURN_KEY
 
 PARALLEL_UPDATES = 0
 
@@ -135,15 +136,9 @@ SENSORS: tuple[ShellyElevateIntegrationSensorDescription, ...] = (
     ShellyElevateIntegrationSensorDescription(
         key="last_speaker",
         translation_key="last_speaker",
-        state_keys=("speaker.last", "speaker.last_id", "speaker.person", "speaker.score", "speaker.at"),
-        attrs_fn=lambda d: {
-            "speaker_id": d.state.get("speaker.last_id"),
-            "person": d.state.get("speaker.person"),
-            "score": d.state.get("speaker.score"),
-            "at": dt_util.utc_from_timestamp(at / 1000).isoformat()
-            if isinstance(at := d.state.get("speaker.at"), int | float)
-            else None,
-        },
+        state_keys=(TURN_KEY, "speaker.last", "speaker.last_id", "speaker.person", "speaker.score", "speaker.at"),
+        value_fn=lambda d: _speaker(d)[0],
+        attrs_fn=lambda d: _speaker(d)[1],
         supported_fn=lambda d: d.speaker_active,
     ),
     ShellyElevateIntegrationSensorDescription(
@@ -152,8 +147,8 @@ SENSORS: tuple[ShellyElevateIntegrationSensorDescription, ...] = (
         native_unit_of_measurement=PERCENTAGE,
         state_class=SensorStateClass.MEASUREMENT,
         entity_category=EntityCategory.DIAGNOSTIC,
-        state_keys=("speaker.score",),
-        value_fn=lambda d: None if d.state.get("speaker.score") is None else round(d.state["speaker.score"] * 100),
+        state_keys=(TURN_KEY, "speaker.score"),
+        value_fn=lambda d: None if (score := _speaker(d)[1]["score"]) is None else round(score * 100),
         supported_fn=lambda d: d.speaker_active,
     ),
     ShellyElevateIntegrationSensorDescription(
@@ -166,6 +161,21 @@ SENSORS: tuple[ShellyElevateIntegrationSensorDescription, ...] = (
         supported_fn=lambda d: d.voice_active,
     ),
 )
+
+
+def _speaker(device: ShellyElevateIntegrationDevice) -> tuple[str | None, dict[str, Any]]:
+    """Who speaks: the current turn, before the first one since a restart what the display last reported."""
+    if device.speaker.turn is not None:
+        attrs = device.speaker.payload() | {"at": device.speaker.at()}
+        return attrs["name"] if attrs["speaker_id"] else "unknown", attrs
+    state = device.state
+    at = state.get("speaker.at")
+    return state.get("speaker.last"), {
+        "speaker_id": state.get("speaker.last_id"),
+        "person": state.get("speaker.person"),
+        "score": state.get("speaker.score"),
+        "at": dt_util.utc_from_timestamp(at / 1000).isoformat() if isinstance(at, int | float) else None,
+    }
 
 
 def create_entities(device: ShellyElevateIntegrationDevice) -> list[SensorEntity]:

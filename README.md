@@ -134,6 +134,58 @@ proximity wake or swipe events, stay and are unavailable while their setting is 
 
 Every event the display reports is also fired on the event bus as `shellyelevateintegration_event`.
 
+### Who is speaking
+
+With speaker recognition turned on (Speakers tab of the panel), the display tells Home Assistant
+who said the wake word right away and who said the whole command once it is done. The voice
+assistant is told who speaks, and automations can use it:
+
+- `sensor.<display>_last_speaker` shows who speaks now (`unknown` if no enrolled voice matched).
+  It changes at the wake word already, so an automation started by the sentence sees the right
+  person. Attributes: `speaker_id`, `name`, `person`, `score`, `stage`, `display`,
+  `conversation_id`, `at` and the profile fields `calendar`, `media_player`, `language`, `notes`.
+- `event.<display>_speaker` fires once the command is done, with the same fields plus `text`.
+- `shellyelevateintegration_voice_command` is fired on the event bus as soon as the command was
+  transcribed, and again if the finished command turns out to be someone else. Fields:
+  `device_id`, `display`, `text`, `conversation_id`, `status` (`identified` or `unknown`),
+  `speaker_id`, `name`, `person`, `score`, `stage` and the profile fields.
+
+`stage` is `wake` (from the wake word), `final` (wake word and command), `previous` (a follow up
+answer, still the speaker of the question before) or `none` (not known yet).
+
+In the Speakers tab, Edit profile links a speaker to a person, a calendar, a media player, a
+preferred language and a short note for Assist (up to 200 characters). Home Assistant keeps these
+for all displays and adds them to what the voice assistant is told, for example "The person
+speaking is Anna (person.anna). Their calendar is calendar.anna, their media player is
+media_player.kitchen." They are removed once no display knows the voice any more.
+
+Play the music of whoever asked:
+
+```yaml
+triggers:
+  - trigger: conversation
+    command: "play my music"
+actions:
+  - action: media_player.media_play
+    target:
+      entity_id: "{{ state_attr('sensor.kitchen_display_last_speaker', 'media_player') }}"
+```
+
+React to one person only:
+
+```yaml
+triggers:
+  - trigger: event
+    event_type: shellyelevateintegration_voice_command
+    event_data:
+      name: Anna
+conditions:
+  - condition: template
+    value_template: "{{ 'good night' in trigger.event.data.text | lower }}"
+actions:
+  - action: script.good_night_anna
+```
+
 ## Options
 
 Settings → Devices & services → Shelly Elevate → Configure on a display:

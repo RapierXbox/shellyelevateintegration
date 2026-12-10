@@ -22,6 +22,7 @@ from .api.models import DeviceInfo, SettingDef, SettingsWrite
 from .api.visibility import VisibilityEvaluator, condition_holds
 from .const import CONF_NAME, DOMAIN, EVENT_SHELLY_ELEVATE, MANUFACTURER, SIGNAL_SETTINGS_CHANGED, SIGNAL_SPEAKER
 from .features import FEATURE_KEYS, SCHEMA_LOADED
+from .speakers import STAGE_FINAL, STAGE_WAKE, TURN_KEY, SpeakerTracker
 
 if TYPE_CHECKING:
     from .adb.manager import AdbManager
@@ -63,6 +64,8 @@ class ShellyElevateIntegrationDevice:
         """Voice can run through this integration (microphone and the Assist pipeline stack)."""
         self.device_entry_id: str | None = None
         self._schema: list[SettingDef] | None = None
+        self.speaker = SpeakerTracker(self)
+        """Who speaks in the current voice turn."""
 
     # ---------------------------------------------------------------- properties
 
@@ -256,7 +259,17 @@ class ShellyElevateIntegrationDevice:
             _safe_call(cb, changes)
 
     @callback
+    def async_speaker_changed(self) -> None:
+        """The speaker of the current turn changed: entities that show it write their state."""
+        self._on_state({TURN_KEY: True})
+
+    @callback
     def _on_message(self, message: dict[str, Any]) -> None:
+        # before the listeners so the speaker event and the satellite see the updated turn
+        if message.get("type") == "voice.speaker":
+            self.speaker.on_result(message, STAGE_WAKE)
+        elif message.get("type") == "event" and message.get("event") == "speaker":
+            self.speaker.on_result(message, STAGE_FINAL)
         if message.get("type") == "event":
             self.hass.bus.async_fire(
                 EVENT_SHELLY_ELEVATE,

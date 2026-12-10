@@ -16,7 +16,7 @@ from pytest_homeassistant.common import MockConfigEntry
 
 from custom_components.shellyelevateintegration.adb.baseline import async_get_baseline_store
 from custom_components.shellyelevateintegration.adb.manager import AdbError
-from custom_components.shellyelevateintegration.adb.steps import Platform
+from custom_components.shellyelevateintegration.adb.steps import HIDE_STOCK_BAR_COMMAND, Platform
 from custom_components.shellyelevateintegration.adb.system import Route, parse_route
 from custom_components.shellyelevateintegration.api import (
     ShellyElevateIntegrationAuthError,
@@ -325,6 +325,8 @@ async def test_provision_system_install(
     }
     post = dict(adb.async_run_steps.await_args_list[0].args[0])
     assert ("disable_stock" in post) is disable_stock
+    # newer models keep the stock app but lose its corner buttons
+    assert ("hide_stock_bar" in post) is (route.startswith("sdk=30") and not disable_stock)
 
 
 async def test_provision_system_install_fallback(
@@ -400,6 +402,7 @@ async def test_upgrade(
     assert _status(events, "wait_app") == "done"
     post = dict(adb.async_run_steps.await_args.args[0])
     assert "disable_stock" not in post
+    assert post["hide_stock_bar"] == HIDE_STOCK_BAR_COMMAND
 
     check = await async_upgrade_check(hass, init_integration.entry_id)
     assert check["route"]["method"] == "gen2"

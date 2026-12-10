@@ -40,6 +40,7 @@ from .features import FeatureWatcher
 from .repairs import async_check_issues
 from .services import async_setup_services
 from .settings.backups import BackupManager, async_get_backup_store
+from .speakers import async_get_speaker_profiles
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -154,6 +155,7 @@ async def async_setup_entry(hass: HomeAssistant, entry: ShellyElevateIntegration
             device.permissions = PermissionGuard(device)
 
         device.backups = BackupManager(device, await async_get_backup_store(hass))
+        device.speaker.profiles = await async_get_speaker_profiles(hass)
         device.backups.async_start()
         entry.async_on_unload(device.backups.async_stop)
 

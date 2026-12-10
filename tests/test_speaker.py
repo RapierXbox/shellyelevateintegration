@@ -5,21 +5,31 @@ from __future__ import annotations
 import asyncio
 from collections.abc import AsyncIterable
 from typing import Any
-from unittest.mock import patch
+from unittest.mock import PropertyMock, patch
 
 from homeassistant.components.assist_pipeline import PipelineEvent, PipelineEventType
-from homeassistant.core import HomeAssistant
+from homeassistant.core import Event, HomeAssistant
 from homeassistant.helpers import entity_registry as er
 import pytest
 from pytest_homeassistant.common import MockConfigEntry
 from pytest_homeassistant.typing import WebSocketGenerator
 
-from custom_components.shellyelevateintegration.api import CHANNEL_AUDIO
-from custom_components.shellyelevateintegration.assist_satellite import (
-    SPEAKER_UNKNOWN,
-    ShellyElevateIntegrationAssistSatellite,
+from custom_components.shellyelevateintegration.api import (
+    CHANNEL_AUDIO,
+    ShellyElevateIntegrationCommandError,
+    ShellyElevateIntegrationUnsupportedError,
 )
+from custom_components.shellyelevateintegration.assist_satellite import ShellyElevateIntegrationAssistSatellite
 from custom_components.shellyelevateintegration.const import DOMAIN
+from custom_components.shellyelevateintegration.device import ShellyElevateIntegrationDevice
+from custom_components.shellyelevateintegration.speakers import (
+    EVENT_VOICE_COMMAND,
+    NOTES_MAX,
+    SPEAKER_UNKNOWN,
+    STORAGE_KEY,
+    SpeakerTracker,
+    async_get_speaker_profiles,
+)
 
 from .common import FakeDisplay, entity_id
 from .conftest import setup_entry
@@ -117,7 +127,7 @@ async def test_prompt_names_the_speaker(hass: HomeAssistant, speaker_display: Fa
         await accept.started.wait()
         speaker_display.client.push({"type": "voice.audio_end"})
         await hass.async_block_till_done()
-    assert accept.prompts == ["The person speaking is Martin. Their Home Assistant person is person.martin."]
+    assert accept.prompts == ["The person speaking is Martin (person.martin)."]
 
 
 async def test_prompt_is_appended(hass: HomeAssistant, speaker_display: FakeDisplay) -> None:
@@ -284,7 +294,7 @@ async def test_audio_end_during_the_wait(hass: HomeAssistant, speaker_display: F
         speaker_display.client.push({"type": "voice.speaker", "session": 21, "stage": "wake", **MARTIN})
         await accept.started.wait()
     assert received == [b"\x01\x02"]
-    assert accept.prompts[0].startswith("The person speaking is Martin.")
+    assert accept.prompts[0].startswith("The person speaking is Martin (person.martin).")
 
 
 async def test_subscription_survives_a_reload(
@@ -301,3 +311,273 @@ async def test_subscription_survives_a_reload(
     await hass.async_block_till_done()
     speaker_display.clients[-1].push({"type": "speaker.enroll", "step": 2, "total": 6, "status": "recording"})
     assert (await client.receive_json())["event"]["step"] == 2
+
+
+ANNA = {"status": "identified", "speaker_id": "id-anna", "name": "Anna", "person": None}
+
+
+def _tracker(hass: HomeAssistant) -> SpeakerTracker:
+    entry = hass.config_entries.async_entries(DOMAIN)[0]
+    device: ShellyElevateIntegrationDevice = entry.runtime_data
+    return device.speaker
+
+
+def _voice_commands(hass: HomeAssistant) -> list[dict[str, Any]]:
+    events: list[dict[str, Any]] = []
+
+    def listener(event: Event) -> None:
+        events.append(dict(event.data))
+
+    hass.bus.async_listen(EVENT_VOICE_COMMAND, listener)
+    return events
+
+
+async def test_speaker_known_at_the_wake_stage(hass: HomeAssistant, speaker_display: FakeDisplay) -> None:
+    """The sensor and the voice command event name the speaker before the command finished."""
+    commands = _voice_commands(hass)
+    accept = _Accept()
+    satellite = _satellite(hass)
+    sensor = entity_id(hass, "sensor", "last_speaker")
+    event = entity_id(hass, "event", "speaker")
+    with patch.object(ShellyElevateIntegrationAssistSatellite, "async_accept_pipeline_from_satellite", accept.fn):
+        speaker_display.client.push({"type": "voice.wake", "session": 30, "speaker_pending": True})
+        speaker_display.client.push({"type": "voice.speaker", "session": 30, "stage": "wake", "score": 0.6, **MARTIN})
+        await accept.started.wait()
+        state = hass.states.get(sensor)
+        assert state.state == "Martin"
+        assert state.attributes["stage"] == "wake"
+        assert state.attributes["score"] == 0.6
+        assert state.attributes["display"] == hass.config_entries.async_entries(DOMAIN)[0].title
+        assert hass.states.get(entity_id(hass, "sensor", "speaker_confidence")).state == "60"
+
+        satellite.on_pipeline_event(PipelineEvent(PipelineEventType.RUN_START, {"conversation_id": "c1"}))
+        assert hass.states.get(sensor).attributes["conversation_id"] == "c1"
+        satellite.on_pipeline_event(PipelineEvent(PipelineEventType.STT_END, {"stt_output": {"text": "lights on"}}))
+        await hass.async_block_till_done()
+        assert commands == [
+            {
+                "device_id": _tracker(hass)._device.device_entry_id,
+                "text": "lights on",
+                "status": "identified",
+                "speaker_id": "id-martin",
+                "name": "Martin",
+                "person": "person.martin",
+                "score": 0.6,
+                "stage": "wake",
+                "display": state.attributes["display"],
+                "conversation_id": "c1",
+                "calendar": None,
+                "media_player": None,
+                "language": None,
+                "notes": None,
+            }
+        ]
+
+        # the final stage agrees so the command is not announced again
+        speaker_display.client.push({"type": "event", "event": "speaker", "session": 30, "score": 0.7, **MARTIN})
+        await hass.async_block_till_done()
+        assert len(commands) == 1
+        assert hass.states.get(sensor).attributes["stage"] == "final"
+        attrs = hass.states.get(event).attributes
+        assert (attrs["text"], attrs["conversation_id"], attrs["stage"]) == ("lights on", "c1", "final")
+
+        # another speaker in the final stage is announced again
+        speaker_display.client.push({"type": "event", "event": "speaker", "session": 30, "score": 0.5, **ANNA})
+        await hass.async_block_till_done()
+        assert [(c["name"], c["stage"]) for c in commands] == [("Martin", "wake"), ("Anna", "final")]
+        assert hass.states.get(sensor).state == "Anna"
+        assert hass.states.get(sensor).attributes["person"] is None
+
+        # a late result of an older session changes nothing and the event keeps the display fields only
+        speaker_display.client.push({"type": "event", "event": "speaker", "session": 29, **MARTIN})
+        await hass.async_block_till_done()
+        assert hass.states.get(sensor).state == "Anna"
+        assert "stage" not in hass.states.get(event).attributes
+        speaker_display.client.push({"type": "voice.audio_end"})
+        await hass.async_block_till_done()
+
+
+async def test_follow_up_keeps_the_speaker(hass: HomeAssistant, speaker_display: FakeDisplay) -> None:
+    """A follow up is not told the speaker is unknown and its final stage finds the turn by session."""
+    accept = _Accept()
+    satellite = _satellite(hass)
+    tracker = _tracker(hass)
+    speaker_display.command_results["voice.start"] = {"session": 41}
+    satellite._extra_system_prompt = "Ask about dinner."
+    with patch.object(ShellyElevateIntegrationAssistSatellite, "async_accept_pipeline_from_satellite", accept.fn):
+        await satellite._async_listen_without_wake_word()
+        await accept.started.wait()
+        assert tracker.turn is not None
+        assert tracker.turn.session == 41
+        speaker_display.client.push({"type": "voice.audio_end"})
+        speaker_display.client.push({"type": "event", "event": "speaker", "session": 41, **MARTIN})
+        await hass.async_block_till_done()
+
+        accept.started.clear()
+        speaker_display.command_results["voice.start"] = {"session": 42}
+        await satellite._async_continue_conversation()
+        await accept.started.wait()
+        assert tracker.turn.stage == "previous"
+        assert tracker.turn.speaker_id == "id-martin"
+        speaker_display.client.push({"type": "voice.audio_end"})
+        await hass.async_block_till_done()
+
+        # an app that does not answer with the session: the next result is taken for the turn
+        accept.started.clear()
+        speaker_display.command_results["voice.start"] = {}
+        await satellite._async_continue_conversation()
+        await accept.started.wait()
+        speaker_display.client.push({"type": "voice.audio_end"})
+        speaker_display.client.push({"type": "event", "event": "speaker", "session": 43, "status": "unknown"})
+        await hass.async_block_till_done()
+    assert accept.prompts == [
+        f"Ask about dinner.\n{SPEAKER_UNKNOWN}",
+        "Ask about dinner.\nThe person speaking is Martin (person.martin).",
+        "Ask about dinner.\nThe person speaking is Martin (person.martin).",
+    ]
+    assert (tracker.turn.session, tracker.turn.stage, tracker.turn.speaker_id) == (43, "final", None)
+
+
+async def test_follow_up_without_speaker_recognition(hass: HomeAssistant, init_integration: MockConfigEntry) -> None:
+    """Without speaker recognition a follow up sends the prompt of its conversation again."""
+    accept = _Accept()
+    satellite = _satellite(hass)
+    commands = _voice_commands(hass)
+    satellite._extra_system_prompt = "Ask about dinner."
+    with patch.object(ShellyElevateIntegrationAssistSatellite, "async_accept_pipeline_from_satellite", accept.fn):
+        await satellite._async_listen_without_wake_word()
+        await accept.started.wait()
+        satellite.on_pipeline_event(PipelineEvent(PipelineEventType.STT_END, {"stt_output": {"text": "pasta"}}))
+        init_integration.runtime_data.client.push({"type": "voice.audio_end"})
+        await hass.async_block_till_done()
+        accept.started.clear()
+        await satellite._async_continue_conversation()
+        await accept.started.wait()
+        init_integration.runtime_data.client.push({"type": "voice.audio_end"})
+        await hass.async_block_till_done()
+    assert accept.prompts == ["Ask about dinner.", "Ask about dinner."]
+    assert [(c["text"], c["status"], c["stage"]) for c in commands] == [("pasta", "unknown", "none")]
+
+
+async def test_tracker_edges(hass: HomeAssistant, speaker_display: FakeDisplay) -> None:
+    """Results without a status, newer sessions, and a transcript without a turn."""
+    tracker = _tracker(hass)
+    commands = _voice_commands(hass)
+    tracker.turn = None
+    assert tracker.at() is None
+    assert tracker.prompt() == SPEAKER_UNKNOWN
+    tracker.on_transcript("hello")
+    await hass.async_block_till_done()
+    assert commands[-1]["stage"] == "none"
+
+    tracker.turn = None
+    tracker.start(None, continued=True)
+    assert tracker.turn.stage == "none"
+    tracker.start(5, continued=True)
+    assert tracker.turn.stage == "none"
+    tracker.set_session(9)
+    assert tracker.turn.session == 5
+    tracker.on_result({"session": 5, "status": "none"}, "wake")
+    assert tracker.turn.stage == "none"
+    # a result of a newer session that had no pipeline here becomes the turn
+    tracker.on_result({"session": 6, "at": 1760000000000, **MARTIN}, "final")
+    assert (tracker.turn.session, tracker.turn.name) == (6, "Martin")
+    assert tracker.at() is not None and tracker.at().startswith("2025-10-09")
+    tracker.on_conversation("c9")
+    assert tracker.turn.conversation_id == "c9"
+    tracker.turn = None
+    tracker.on_conversation("c10")
+    assert tracker.turn.conversation_id == "c10"
+
+    tracker.profiles = None
+    tracker.on_result({"session": 7, **MARTIN}, "wake")
+    assert tracker.payload()["calendar"] is None
+    assert tracker.prompt() == "The person speaking is Martin (person.martin)."
+
+
+async def test_profiles(
+    hass: HomeAssistant,
+    speaker_display: FakeDisplay,
+    mock_config_entry: MockConfigEntry,
+    hass_ws_client: WebSocketGenerator,
+) -> None:
+    """Profiles go into the prompt and the attributes and are dropped once no display has the speaker."""
+    client = await hass_ws_client(hass)
+    tracker = _tracker(hass)
+    sensor = entity_id(hass, "sensor", "last_speaker")
+
+    async def set_profile(speaker_id: str, **fields: Any) -> dict[str, Any]:
+        await client.send_json_auto_id({"type": f"{DOMAIN}/speakers/profile_set", "speaker_id": speaker_id, **fields})
+        return await client.receive_json()
+
+    async def profiles() -> dict[str, Any]:
+        await client.send_json_auto_id({"type": f"{DOMAIN}/speakers/profiles"})
+        return (await client.receive_json())["result"]["profiles"]
+
+    speaker_display.client.push({"type": "event", "event": "speaker", "session": 50, **MARTIN})
+    await hass.async_block_till_done()
+    result = await set_profile(
+        "id-martin",
+        calendar="calendar.martin",
+        media_player="media_player.kitchen",
+        language="de",
+        notes="  likes\n  jazz ",
+    )
+    assert result["result"]["profile"] == {
+        "calendar": "calendar.martin",
+        "media_player": "media_player.kitchen",
+        "language": "de",
+        "notes": "likes jazz",
+    }
+    assert hass.states.get(sensor).attributes["calendar"] == "calendar.martin"
+    assert tracker.prompt() == (
+        "The person speaking is Martin (person.martin). Their calendar is calendar.martin, their media player "
+        "is media_player.kitchen. Their preferred language is de. Notes: likes jazz"
+    )
+    # a profile of someone else does not touch the sensor
+    assert (await set_profile("id-anna", media_player="media_player.office"))["success"]
+    assert (await set_profile("id-martin", notes="tea"))["result"]["profile"] == {"notes": "tea"}
+    assert hass.states.get(sensor).attributes["calendar"] is None
+    assert not (await set_profile("id-martin", calendar="light.kitchen"))["success"]
+    assert not (await set_profile("id-martin", notes="x" * (NOTES_MAX + 1)))["success"]
+
+    # the display has martin only
+    speaker_display.command_results["speaker.list"] = {"speakers": [{"id": "id-martin"}]}
+    assert set(await profiles()) == {"id-martin"}
+    assert (await set_profile("id-anna", media_player="media_player.office"))["success"]
+
+    # a display that does not answer keeps everything
+    speaker_display.command_errors["speaker.list"] = ShellyElevateIntegrationCommandError("busy")
+    assert set(await profiles()) == {"id-martin", "id-anna"}
+    # a legacy or voiceless display has no speakers
+    with patch.object(ShellyElevateIntegrationDevice, "legacy", new_callable=PropertyMock, return_value=True):
+        assert await profiles() == {}
+    assert (await set_profile("id-martin", notes="tea"))["success"]
+    # an app without speaker recognition has none either
+    speaker_display.command_errors["speaker.list"] = ShellyElevateIntegrationUnsupportedError("off")
+    assert await profiles() == {}
+    assert (await set_profile("id-martin", notes="tea"))["success"]
+    speaker_display.command_errors["speaker.list"] = ShellyElevateIntegrationCommandError("unknown_action", "x")
+    assert await profiles() == {}
+
+    # no fields remove the profile
+    assert (await set_profile("id-martin", notes="tea"))["success"]
+    assert (await set_profile("id-martin", calendar=None, notes=""))["result"]["profile"] == {}
+    # a display that is not loaded may still have the speaker
+    assert (await set_profile("id-martin", notes="tea"))["success"]
+    MockConfigEntry(domain=DOMAIN, title="Offline", unique_id="offline", data=dict(mock_config_entry.data)).add_to_hass(
+        hass
+    )
+    assert set(await profiles()) == {"id-martin"}
+
+
+async def test_profiles_storage(hass: HomeAssistant, hass_storage: dict[str, Any]) -> None:
+    """Profiles load once from storage and their fields are cleaned."""
+    hass_storage[STORAGE_KEY] = {"version": 1, "key": STORAGE_KEY, "data": {"profiles": {"a": {"notes": "x"}}}}
+    store = await async_get_speaker_profiles(hass)
+    assert await async_get_speaker_profiles(hass) is store
+    assert store.get("a") == {"notes": "x"}
+    assert store.get("b") == {}
+    assert store.get(None) == {}
+    assert store.put("a", {"notes": "y" * 300, "calendar": 5, "language": " "}) == {"notes": "y" * NOTES_MAX}
+    assert store.prune({"a"}) == []

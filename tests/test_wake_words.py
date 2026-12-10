@@ -93,7 +93,7 @@ def test_phrase_drops_repo_folders() -> None:
 
 
 def test_newest_version_per_word() -> None:
-    """Only the highest numbered folder of a word is offered; the vad is never offered."""
+    """Every folder of a word is offered with its version, the highest marked latest; the vad never is."""
     tree = _blobs(
         "microWakeWordsV1/hey_glados.tflite",
         "microWakeWordsV6/hey_glados.tflite",
@@ -102,11 +102,33 @@ def test_newest_version_per_word() -> None:
         "microWakeWordsV2/alexa.tflite",
         "models/v2/vad.tflite",
     )
-    models = {m.stem: m for m in wake_words.parse_tree("community", tree)}
-    assert set(models) == {"hey_glados", "alexa"}
+    parsed = wake_words.parse_tree("community", tree)
+    assert sorted((m.stem, m.version, m.latest) for m in parsed) == [
+        ("alexa", 2, True),
+        ("hey_glados", 1, False),
+        ("hey_glados", 3, False),
+        ("hey_glados", 6, True),
+    ]
+    models = {m.stem: m for m in parsed if m.latest}
     assert models["hey_glados"].path == "microWakeWordsV6/hey_glados.tflite"
     assert models["hey_glados"].has_json is True
     assert models["alexa"].has_json is False
+
+
+def test_official_versions() -> None:
+    """The esphome root folder is version 1 and experiments count as their parent version."""
+    tree = _blobs("models/alexa.tflite", "models/v2/alexa.tflite", "models/v2/experiments/okay_computer.tflite")
+    assert sorted((m.path, m.version, m.latest) for m in wake_words.parse_tree("official", tree)) == [
+        ("models/alexa.tflite", 1, False),
+        ("models/v2/alexa.tflite", 2, True),
+        ("models/v2/experiments/okay_computer.tflite", 2, True),
+    ]
+
+
+def test_same_version_twice() -> None:
+    """Two folders with the same number give one latest model."""
+    tree = _blobs("a/v2/alexa.tflite", "b/v2/alexa.tflite")
+    assert [m.path for m in wake_words.parse_tree("official", tree) if m.latest] == ["a/v2/alexa.tflite"]
 
 
 def test_installed_by_phrase() -> None:

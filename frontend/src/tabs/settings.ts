@@ -72,6 +72,17 @@ type Dialog = "" | "export" | "copy" | "profile" | "wakeword";
 /** rows the download dialog renders at once; a search narrows the rest */
 const WAKE_WORD_ROWS = 60;
 
+/** filter chips of the wake word list: chips of one group widen it and the groups narrow each other */
+const WAKE_CHIPS: { id: string; label: string; group: string; test: (m: WakeWordModel) => boolean }[] = [
+  { id: "installed", label: "Installed", group: "state", test: (m) => m.installed },
+  { id: "official", label: "ESPHome", group: "source", test: (m) => m.source === "official" },
+  { id: "community", label: "Tater (community)", group: "source", test: (m) => m.source === "community" },
+  { id: "hey", label: "Hey …", group: "start", test: (m) => /^hey\b/i.test(m.phrase) },
+  { id: "okay", label: "Okay …", group: "start", test: (m) => /^(okay|ok)\b/i.test(m.phrase) },
+  { id: "hello", label: "Hello / Hi …", group: "start", test: (m) => /^(hello|hi|hallo)\b/i.test(m.phrase) },
+  { id: "one", label: "One word", group: "start", test: (m) => !m.phrase.includes(" ") },
+];
+
 interface DialogContent {
   title: string;
   body: TemplateResult;
@@ -104,6 +115,7 @@ export class SeSettingsTab extends LitElement {
     _dialogBusy: { state: true },
     _wakeModels: { state: true },
     _wakeFilter: { state: true },
+    _wakeChips: { state: true },
     _wakeError: { state: true },
   };
 
@@ -133,6 +145,8 @@ export class SeSettingsTab extends LitElement {
   /** Downloadable wake words; null while they load. */
   declare _wakeModels: WakeWordModel[] | null;
   declare _wakeFilter: string;
+  /** ids of the selected filter chips */
+  declare _wakeChips: Set<string>;
   declare _wakeError: string;
 
   /** entry id the current data belongs to */
@@ -168,6 +182,7 @@ export class SeSettingsTab extends LitElement {
     this._dialogBusy = false;
     this._wakeModels = null;
     this._wakeFilter = "";
+    this._wakeChips = new Set();
     this._wakeError = "";
   }
 
@@ -505,6 +520,7 @@ export class SeSettingsTab extends LitElement {
   private _openWakeWords = async (): Promise<void> => {
     this._wakeModels = null;
     this._wakeFilter = "";
+    this._wakeChips = new Set();
     this._wakeError = "";
     this._openDialog("wakeword");
     try {
@@ -514,6 +530,12 @@ export class SeSettingsTab extends LitElement {
       this._wakeModels = [];
     }
   };
+
+  private _toggleWakeChip(id: string): void {
+    const chips = new Set(this._wakeChips);
+    if (!chips.delete(id)) chips.add(id);
+    this._wakeChips = chips;
+  }
 
   private async _downloadWakeWord(model: WakeWordModel): Promise<void> {
     await this._runDialogAction(`Downloading ${model.phrase} failed`, async () => {
@@ -527,14 +549,24 @@ export class SeSettingsTab extends LitElement {
     const f = this._wakeFilter.trim().toLowerCase();
     const all = this._wakeModels ?? [];
     // installed first, then the rest by name
+    const versionChips = [...new Set(all.map((m) => m.version))]
+      .sort((a, b) => a - b)
+      .map((v) => ({ id: `v${v}`, label: `V${v}`, group: "version", test: (m: WakeWordModel) => m.version === v }));
+    const groups = new Map<string, ((m: WakeWordModel) => boolean)[]>();
+    for (const c of [...WAKE_CHIPS, ...versionChips]) {
+      if (this._wakeChips.has(c.id)) groups.set(c.group, [...(groups.get(c.group) ?? []), c.test]);
+    }
+    // without a version chip only the newest version of each word is listed
+    if (!groups.has("version")) groups.set("version", [(m) => m.latest]);
     const matches = all
       .filter((m) => !f || m.phrase.toLowerCase().includes(f) || m.stem.includes(f))
+      .filter((m) => [...groups.values()].every((tests) => tests.some((t) => t(m))))
       .sort((a, b) => Number(b.installed) - Number(a.installed) || a.phrase.localeCompare(b.phrase));
     const shown = matches.slice(0, WAKE_WORD_ROWS);
     const rows = shown.map(
       (m) => html`<ha-list-item-base>
         <span slot="headline">${m.phrase}</span>
-        <span slot="supporting-text">${m.source === "official" ? "ESPHome" : "Community"} · ${m.path}</span>
+        <span slot="supporting-text">${m.repo} · V${m.version}${m.latest ? "" : " (older)"}</span>
         <div slot="end" class="end">
           ${m.installed
             ? html`<span class="file-name">Installed</span>`
@@ -544,6 +576,15 @@ export class SeSettingsTab extends LitElement {
         </div>
       </ha-list-item-base>`,
     );
+    const chip = (c: { id: string; label: string }) =>
+      html`<button
+        type="button"
+        class="chip"
+        aria-pressed=${this._wakeChips.has(c.id) ? "true" : "false"}
+        @click=${() => this._toggleWakeChip(c.id)}
+      >
+        ${c.label}
+      </button>`;
     return {
       title: "Download a wake word",
       body: html`<div class="stack">
@@ -552,6 +593,12 @@ export class SeSettingsTab extends LitElement {
           .value=${this._wakeFilter}
           @input=${(e: Event) => (this._wakeFilter = inputValue(e))}
         ></ha-input>
+        <div class="chips" role="group" aria-label="Filters">${WAKE_CHIPS.map(chip)}</div>
+        ${versionChips.length > 1
+          ? html`<div class="chips" role="group" aria-label="Version">
+              <span class="chips-label">Version</span>${versionChips.map(chip)}
+            </div>`
+          : nothing}
         ${this._wakeError ? html`<ha-alert alert-type="error">${this._wakeError}</ha-alert>` : nothing}
         ${this._wakeModels === null
           ? html`<div class="loading"><ha-spinner></ha-spinner></div>`
@@ -1030,6 +1077,39 @@ export class SeSettingsTab extends LitElement {
       ha-expansion-panel.collapsed {
         --expansion-panel-summary-padding: var(--ha-space-2) var(--ha-space-4);
         --expansion-panel-content-padding: 0;
+      }
+      .chips {
+        display: flex;
+        flex-wrap: wrap;
+        gap: var(--ha-space-2);
+      }
+      .chips-label {
+        align-self: center;
+        color: var(--secondary-text-color);
+        margin-inline-end: var(--ha-space-1);
+      }
+      .chip {
+        font: inherit;
+        font-size: var(--ha-font-size-s, 14px);
+        line-height: 20px;
+        padding: 5px 12px;
+        border-radius: var(--ha-border-radius-md, 8px);
+        border: 1px solid var(--outline-color, var(--divider-color));
+        background: none;
+        color: var(--primary-text-color);
+        cursor: pointer;
+      }
+      .chip:hover {
+        background: var(--secondary-background-color);
+      }
+      .chip:focus-visible {
+        outline: 2px solid var(--primary-color);
+        outline-offset: 1px;
+      }
+      .chip[aria-pressed="true"] {
+        border-color: transparent;
+        background: rgba(var(--rgb-primary-color), 0.2);
+        color: var(--primary-color);
       }
       ha-form + ha-alert,
       ha-form + sep-key-picker {

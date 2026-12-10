@@ -78,13 +78,16 @@ class _ShellyElevateIntegrationEvent(ShellyElevateIntegrationEntity, EventEntity
         if message.get("type") != "event":
             return
         if (event_type := self._match(message)) is not None:
-            attrs = {k: v for k, v in message.items() if k not in ("type", "event")}
-            self._trigger_event(event_type, attrs)
+            self._trigger_event(event_type, self._attributes(message))
             self.async_write_ha_state()
 
     def _match(self, message: dict[str, Any]) -> str | None:
         """Event type for this entity, or None if the message is not for it."""
         raise NotImplementedError
+
+    def _attributes(self, message: dict[str, Any]) -> dict[str, Any]:
+        """Event attributes: what the display sent."""
+        return {k: v for k, v in message.items() if k not in ("type", "event")}
 
     @callback
     def _handle_state(self, changes: dict[str, Any]) -> None:
@@ -138,6 +141,14 @@ class ShellyElevateIntegrationSpeakerEvent(_ShellyElevateIntegrationEvent):
             return None
         status = message.get("status")
         return status if status in SPEAKER_TYPES else None
+
+    def _attributes(self, message: dict[str, Any]) -> dict[str, Any]:
+        """The fields of the voice command event: the device updated the turn with this message already."""
+        attrs = super()._attributes(message)
+        turn = self.device.speaker.turn
+        if turn is not None and turn.session == message.get("session"):
+            attrs |= self.device.speaker.payload() | {"text": turn.text}
+        return attrs
 
 
 class ShellyElevateIntegrationSwipeEvent(_ShellyElevateIntegrationEvent):

@@ -45,6 +45,10 @@ class CatalogModel:
     stem: str
     phrase: str
     has_json: bool
+    version: int = 1
+    """Folder version of the model (microWakeWordsV6 -> 6, models/v2 -> 2, models -> 1)."""
+    latest: bool = True
+    """No other folder of the same repo has a newer model of this word."""
 
 
 class _Cache(TypedDict, total=False):
@@ -62,24 +66,30 @@ def phrase_of(model_id: str) -> str:
 
 
 def _folder_version(path: str) -> int:
-    """Trailing number of the folder (microWakeWordsV6 -> 6, models/v2 -> 2), 0 without one."""
-    folder = path.rpartition("/")[0]
-    match = re.search(r"(\d+)$", folder)
-    return int(match.group(1)) if match else 0
+    """Last version number in the folder (microWakeWordsV6 -> 6, models/v2/experiments -> 2), 1 without one."""
+    found = re.findall(r"(?i)v(\d+)", path.rpartition("/")[0])
+    return int(found[-1]) if found else 1
 
 
 def parse_tree(source: str, tree: list[dict[str, Any]]) -> list[CatalogModel]:
-    """The newest model per stem of one repo tree."""
+    """Every model of one repo tree, the newest folder of each word marked latest."""
     paths = {item.get("path", "") for item in tree if item.get("type") == "blob"}
-    newest: dict[str, str] = {}
+    found: list[tuple[str, str, int]] = []
+    newest: dict[str, int] = {}
     for path in paths:
         if not path.endswith(".tflite"):
             continue
         stem = path.rpartition("/")[2].removesuffix(".tflite")
         if stem == VAD_STEM:
             continue
-        if stem not in newest or _folder_version(path) > _folder_version(newest[stem]):
-            newest[stem] = path
+        version = _folder_version(path)
+        found.append((stem, path, version))
+        newest[stem] = max(newest.get(stem, 0), version)
+    latest_paths: dict[str, str] = {}
+    for stem, path, version in sorted(found, key=lambda f: f[1]):
+        # two folders with the same number: the first path wins
+        if version == newest[stem]:
+            latest_paths.setdefault(stem, path)
     return [
         CatalogModel(
             source=source,
@@ -87,8 +97,10 @@ def parse_tree(source: str, tree: list[dict[str, Any]]) -> list[CatalogModel]:
             stem=stem,
             phrase=phrase_of(stem),
             has_json=path.removesuffix(".tflite") + ".json" in paths,
+            version=version,
+            latest=latest_paths[stem] == path,
         )
-        for stem, path in newest.items()
+        for stem, path, version in found
     ]
 
 
@@ -122,7 +134,7 @@ async def async_get_catalog(hass: HomeAssistant) -> list[CatalogModel]:
             translation_key="wake_word_list_failed",
             translation_placeholders={"error": str(err)},
         ) from err
-    models.sort(key=lambda m: (m.phrase.casefold(), m.source))
+    models.sort(key=lambda m: (m.phrase.casefold(), m.source, -m.version, m.path))
     cache.update({"models": models, "at": time.monotonic()})
     return models
 
@@ -130,7 +142,7 @@ async def async_get_catalog(hass: HomeAssistant) -> list[CatalogModel]:
 def catalog_as_list(models: list[CatalogModel], installed: list[dict[str, Any]]) -> list[dict[str, Any]]:
     """Models for the panel, each marked installed when the display has a model with the same phrase."""
     phrases = {phrase_of(str(ww.get("id", ""))).casefold() for ww in installed}
-    return [{**asdict(m), "installed": m.phrase.casefold() in phrases} for m in models]
+    return [{**asdict(m), "repo": SOURCES[m.source], "installed": m.phrase.casefold() in phrases} for m in models]
 
 
 async def _download(hass: HomeAssistant, url: str) -> bytes:

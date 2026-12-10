@@ -44,6 +44,13 @@ def test_device_info() -> None:
     assert DeviceInfo.from_v1({"id": "x"}).name == "Shelly Wall Display"
 
 
+def test_x1i_has_no_touch_buttons() -> None:
+    caps = {"buttons": 4, "inputs": 1, "relays": 2}
+    assert DeviceInfo.from_v1({"id": "x", "codename": "Cally", "capabilities": caps}).capabilities.buttons == 0
+    assert DeviceInfo.from_v1({"id": "x", "codename": "Blake", "capabilities": caps}).capabilities.buttons == 4
+    assert DeviceInfo.from_v1({"id": "x", "codename": "Future", "capabilities": caps}).capabilities.buttons == 4
+
+
 def test_media_status_and_settings() -> None:
     """Unknown keys are ignored; malformed rules are dropped."""
     status = MediaStatus.from_dict({"state": "playing", "volume": 0.5, "new_field": 1})

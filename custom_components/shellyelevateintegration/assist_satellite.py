@@ -10,7 +10,8 @@ Flow (protocol v1):
 
 With speaker recognition the display marks voice.wake with speaker_pending and sends who said the
 wake word as voice.speaker. The pipeline waits a moment for it so the conversation agent is told who
-speaks. Audio keeps queuing meanwhile so nothing is lost.
+speaks. Audio keeps queuing meanwhile so nothing is lost. A follow up turn keeps the last known
+speaker. The device keeps the turn (speakers.py) and fires the voice command event.
 """
 
 from __future__ import annotations
@@ -51,9 +52,6 @@ DUPLICATE_WAKE_UP = "duplicate_wake_up_detected"
 SPEAKER_WAIT = 3.0
 # on top of the last embedding time for loading the model and a busy display
 SPEAKER_SLACK = 1.0
-SPEAKER_KNOWN = "The person speaking is {name}."
-# always sent: the chat log would otherwise keep the previous speaker for the next turns
-SPEAKER_UNKNOWN = "The person speaking could not be identified."
 # the display rings a finished timer for 2 min, a wake word silences it
 RING_SECONDS = 125
 TIMER_SILENCED = (
@@ -120,6 +118,8 @@ class ShellyElevateIntegrationAssistSatellite(ShellyElevateIntegrationEntity, as
         self._continue_conversation = False
         # name and loop time of the last finished timer, while the display may still ring it
         self._rang: tuple[str, float] | None = None
+        # the prompt start_conversation set for the running conversation, follow ups reuse it
+        self._base_prompt: str | None = None
 
     # ---------------------------------------------------------------- HA wiring
 
@@ -243,8 +243,14 @@ class ShellyElevateIntegrationAssistSatellite(ShellyElevateIntegrationEntity, as
 
     @callback
     def _start_pipeline(
-        self, *, wake_word_phrase: str | None = None, session: int | None = None, speaker_pending: bool = False
-    ) -> None:
+        self,
+        *,
+        wake_word_phrase: str | None = None,
+        session: int | None = None,
+        speaker_pending: bool = False,
+        continued: bool = False,
+    ) -> int:
+        """Start a pipeline that reads the queued audio. Returns its generation."""
         self._end_audio()
         queue: asyncio.Queue[bytes | None] = asyncio.Queue(AUDIO_QUEUE_SIZE)
         self._audio_queue = queue
@@ -253,6 +259,7 @@ class ShellyElevateIntegrationAssistSatellite(ShellyElevateIntegrationEntity, as
         generation = self._generation
         speaker_active = self.device.speaker_active
         self._speaker = speaker = self.hass.loop.create_future() if speaker_active and speaker_pending else None
+        self.device.speaker.start(session, continued=continued)
 
         async def _stream() -> AsyncIterator[bytes]:
             while (chunk := await queue.get()) is not None:
@@ -260,19 +267,16 @@ class ShellyElevateIntegrationAssistSatellite(ShellyElevateIntegrationEntity, as
 
         async def _run() -> None:
             try:
-                if speaker_active:
-                    wake: dict[str, Any] | None = None
-                    if speaker is not None:
-                        try:
-                            async with asyncio.timeout(self._speaker_wait()):
-                                wake = await speaker
-                        except TimeoutError:
-                            _LOGGER.debug("No speaker from %s in time", self.device.entry.title)
+                if speaker is not None:
+                    try:
+                        async with asyncio.timeout(self._speaker_wait()):
+                            await speaker
+                    except TimeoutError:
+                        _LOGGER.debug("No speaker from %s in time", self.device.entry.title)
                     if self._generation != generation:
                         # a newer wake word took over while this one waited
                         return
-                    self._add_speaker_prompt(wake)
-                self._add_timer_prompt()
+                self._build_prompt(continued=continued, speaker=speaker_active)
                 await self.async_accept_pipeline_from_satellite(
                     _stream(), start_stage=PipelineStage.STT, wake_word_phrase=wake_word_phrase
                 )
@@ -284,6 +288,7 @@ class ShellyElevateIntegrationAssistSatellite(ShellyElevateIntegrationEntity, as
                 self._send("voice.state", state="error", message=str(err))
 
         self.device.entry.async_create_background_task(self.hass, _run(), f"{DOMAIN} pipeline {self.device.device_id}")
+        return generation
 
     def _speaker_wait(self) -> float:
         """How long the display needed for the last wake word, within SPEAKER_WAIT."""
@@ -292,32 +297,30 @@ class ShellyElevateIntegrationAssistSatellite(ShellyElevateIntegrationEntity, as
             return SPEAKER_WAIT
         return min(SPEAKER_WAIT, latency / 1000 + SPEAKER_SLACK)
 
-    def _add_speaker_prompt(self, wake: dict[str, Any] | None) -> None:
-        """Tell the conversation agent who speaks next to any prompt start_conversation set."""
-        if wake is not None and wake.get("status") == "identified" and wake.get("name"):
-            line = SPEAKER_KNOWN.format(name=wake["name"])
-            if person := wake.get("person"):
-                line += f" Their Home Assistant person is {person}."
-        else:
-            line = SPEAKER_UNKNOWN
-        prompt = self._extra_system_prompt
-        self._extra_system_prompt = f"{prompt}\n{line}" if prompt else line
+    def _build_prompt(self, *, continued: bool, speaker: bool) -> None:
+        """The extra system prompt: the start_conversation prompt, who speaks and a silenced timer.
 
-    def _add_timer_prompt(self) -> None:
+        A follow up sends the prompt of its conversation again with the speaker the turn before
+        ended with. The speaker line is always there: the chat log would otherwise keep an older one.
+        """
+        if not continued:
+            self._base_prompt = self._extra_system_prompt
+        lines = [self._base_prompt, self.device.speaker.prompt() if speaker else None, self._timer_line()]
+        self._extra_system_prompt = "\n".join(line for line in lines if line) or None
+
+    def _timer_line(self) -> str | None:
         """A wake word while a finished timer rings silenced it: tell the agent so "stop" makes sense.
 
         Every wake in the ring window gets it, the first one may have been misheard.
         """
         if self._rang is None:
-            return
+            return None
         name, finished = self._rang
         ago = self.hass.loop.time() - finished
         if ago > RING_SECONDS:
             self._rang = None
-            return
-        line = TIMER_SILENCED.format(timer=f'The "{name}" timer' if name else "A timer", ago=round(ago))
-        prompt = self._extra_system_prompt
-        self._extra_system_prompt = f"{prompt}\n{line}" if prompt else line
+            return None
+        return TIMER_SILENCED.format(timer=f'The "{name}" timer' if name else "A timer", ago=round(ago))
 
     @callback
     def _end_audio(self) -> None:
@@ -345,12 +348,15 @@ class ShellyElevateIntegrationAssistSatellite(ShellyElevateIntegrationEntity, as
         data = event.data or {}
         if event.type is PipelineEventType.RUN_START:
             self._continue_conversation = False
+            self.device.speaker.on_conversation(data.get("conversation_id"))
         elif event.type is PipelineEventType.INTENT_END:
             self._continue_conversation = bool((data.get("intent_output") or {}).get("continue_conversation"))
         if event.type in (PipelineEventType.STT_VAD_END, PipelineEventType.STT_END):
             self._end_audio()
             self._send("voice.stop_audio")
             text = (data.get("stt_output") or {}).get("text")
+            if event.type is PipelineEventType.STT_END and text:
+                self.device.speaker.on_transcript(text)
             if (
                 event.type is PipelineEventType.STT_END
                 and text
@@ -405,17 +411,21 @@ class ShellyElevateIntegrationAssistSatellite(ShellyElevateIntegrationEntity, as
     async def _async_continue_conversation(self) -> None:
         """The agent's reply was a question: listen for the answer without the wake word."""
         try:
-            await self._async_listen_without_wake_word()
+            await self._async_listen_without_wake_word(continued=True)
         except HomeAssistantError as err:
             _LOGGER.debug("Could not listen again on %s: %s", self.device.entry.title, err)
 
-    async def _async_listen_without_wake_word(self) -> None:
-        self._start_pipeline()
+    async def _async_listen_without_wake_word(self, *, continued: bool = False) -> None:
+        generation = self._start_pipeline(continued=continued)
         try:
-            await self.device.async_command("voice.start", start_conversation=True)
+            result = await self.device.async_command("voice.start", start_conversation=True)
         except HomeAssistantError:
             self._end_audio()
             raise
+        # newer apps answer with the session so its speaker and transcript find this turn
+        if isinstance(session := (result or {}).get("session"), int) and self._generation == generation:
+            self._session = session
+            self.device.speaker.set_session(session)
 
     async def _async_play_and_wait(self, announcement: assist_satellite.AssistSatelliteAnnouncement) -> None:
         params: dict[str, Any] = {"url": async_process_play_media_url(self.hass, announcement.media_id)}

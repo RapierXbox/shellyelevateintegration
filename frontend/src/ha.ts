@@ -243,7 +243,12 @@ export interface HaFormSchema {
   name: string;
   required?: boolean;
   disabled?: boolean;
-  selector: Record<string, unknown>;
+  selector?: Record<string, unknown>;
+  /** a collapsed section; with flatten its fields stay top level in the data */
+  type?: "expandable";
+  title?: string;
+  flatten?: boolean;
+  schema?: HaFormSchema[];
 }
 
 /** Value of the `ha-input` / `ha-input-search` / native input that fired `ev`. */

@@ -26,7 +26,7 @@ MODELS: dict[str, tuple[str, str, int, int, int, bool, bool]] = {
     "BLAKE": ("SAWD-3A1XE10EU2", "Wall Display XL", 2, 1, 4, True, True),
     "MAVERICK": ("SAWD-4A1XE10US0", "Wall Display U1", 1, 1, 0, True, True),
     "JENNA": ("SAWD-5A1XX10EU0", "Wall Display X2i", 2, 1, 0, True, True),
-    "CALLY": ("SAWD-6A1XX10EU0", "Wall Display X1i", 2, 1, 4, True, True),
+    "CALLY": ("SAWD-6A1XX10EU0", "Wall Display X1i", 2, 1, 0, True, True),
     "DAYNA": ("SAWD-6A0XX0EU0", "Wall Display D1", 0, 0, 0, True, True),
 }
 
@@ -119,6 +119,11 @@ class DeviceInfo:
         caps = data.get("capabilities")
         if not isinstance(caps, dict):
             caps = {}
+        capabilities = Capabilities.from_dict(caps)
+        known = MODELS.get(str(data.get("codename") or "").upper())
+        if known:
+            # older apps report the four xl buttons on the x1i too
+            capabilities.buttons = min(capabilities.buttons, known[4])
         return cls(
             device_id=data["id"],
             name=data.get("name") or DEFAULT_NAME,
@@ -129,7 +134,7 @@ class DeviceInfo:
             mac=data.get("mac"),
             android=data.get("android"),
             privileged=bool(data.get("privileged")),
-            capabilities=Capabilities.from_dict(caps),
+            capabilities=capabilities,
             reported_capabilities=dict(caps),
         )
 

@@ -1,12 +1,14 @@
 import { LitElement, type PropertyValues, css, html, nothing } from "lit";
 import { mdiAccountPlus, mdiAccountVoice, mdiContentCopy, mdiDelete, mdiDotsVertical, mdiMicrophone, mdiPencil } from "@mdi/js";
 import {
+  type CommandResult,
   type DeviceSummary,
   ElevateApi,
   type RecentVoice,
   type Speaker,
   type SpeakerList,
   type SpeakerMessage,
+  type SpeakerProfile,
   errorMessage,
   isLoaded,
 } from "../api";
@@ -22,6 +24,23 @@ import { type PageContext, displayPicker, listCardStyles, noDisplaysCard, pageSt
 import { dialogStyles, sharedStyles } from "../styles";
 import { confirmDialog, define, plural, selectEntry, stopPropagation, toast, toastError } from "../ui";
 
+const NOTES_MAX = 200;
+
+/** the Home Assistant side of a speaker, shown in the edit dialog */
+const PROFILE_SCHEMA: HaFormSchema[] = [
+  { name: "calendar", selector: { entity: { filter: { domain: "calendar" } } } },
+  { name: "media_player", selector: { entity: { filter: { domain: "media_player" } } } },
+  { name: "language", selector: { language: {} } },
+  { name: "notes", selector: { text: { multiline: true } } },
+];
+
+const PROFILE_LABELS: Record<string, string> = {
+  calendar: "Calendar (optional)",
+  media_player: "Media player (optional)",
+  language: "Preferred language (optional)",
+  notes: "Notes for Assist (optional)",
+};
+
 const REASONS: Record<string, string> = {
   no_speech: "Nothing was heard. Speak a bit louder.",
   too_short: "That was too short.",
@@ -29,7 +48,7 @@ const REASONS: Record<string, string> = {
   different_voice: "That sounded like a different voice.",
 };
 
-/** add: name and record; record: more samples of a speaker; edit: name and person; claim: a recent voice */
+/** add: name and record; record: more samples of a speaker; edit: name, person and profile; claim: a recent voice */
 type DialogMode = "add" | "record" | "edit" | "claim";
 
 interface DialogState {
@@ -38,6 +57,8 @@ interface DialogState {
   session?: number;
   name: string;
   person: string;
+  /** stored in Home Assistant for every display, only edited in edit mode */
+  profile: SpeakerProfile;
   everywhere: boolean;
   phase: "form" | "recording" | "done" | "failed";
   step: number;
@@ -56,6 +77,7 @@ export class SeSpeakersTab extends LitElement {
     narrow: { type: Boolean, reflect: true },
     _lists: { state: true },
     _recent: { state: true },
+    _profiles: { state: true },
     _loading: { state: true },
     _error: { state: true },
     _dialog: { state: true },
@@ -71,6 +93,8 @@ export class SeSpeakersTab extends LitElement {
   /** speaker.list of every loaded display by entry id */
   declare _lists: Record<string, SpeakerList>;
   declare _recent: RecentVoice[];
+  /** Home Assistant profiles by speaker id */
+  declare _profiles: Record<string, SpeakerProfile>;
   declare _loading: boolean;
   declare _error: string;
   declare _dialog: DialogState | null;
@@ -87,6 +111,7 @@ export class SeSpeakersTab extends LitElement {
     this.narrow = false;
     this._lists = {};
     this._recent = [];
+    this._profiles = {};
     this._loading = false;
     this._error = "";
     this._dialog = null;
@@ -128,7 +153,11 @@ export class SeSpeakersTab extends LitElement {
     this._loading = true;
     this._error = "";
     try {
-      const results = ids.length ? await this.api.command(ids, "speaker.list") : {};
+      const [results, profiles] = await Promise.all([
+        ids.length ? this.api.command(ids, "speaker.list") : Promise.resolve({} as Record<string, CommandResult>),
+        this.api.speakerProfiles().catch(() => this._profiles),
+      ]);
+      this._profiles = profiles;
       const lists: Record<string, SpeakerList> = {};
       for (const [id, result] of Object.entries(results)) if (result.ok) lists[id] = result.data as SpeakerList;
       this._lists = lists;
@@ -193,6 +222,7 @@ export class SeSpeakersTab extends LitElement {
       mode,
       name: "",
       person: "",
+      profile: {},
       everywhere: true,
       phase: "form",
       step: 0,
@@ -212,6 +242,7 @@ export class SeSpeakersTab extends LitElement {
       const params = { name: dialog.name.trim(), person: dialog.person || null };
       if (dialog.mode === "edit") {
         await this.api.command(this._holders(dialog.speakerId!), "speaker.upsert", { id: dialog.speakerId, ...params });
+        await this.api.speakerProfileSet(dialog.speakerId!, dialog.profile);
         this._dialogOpen = false;
         await this._load();
         return;
@@ -309,7 +340,12 @@ export class SeSpeakersTab extends LitElement {
     switch (ev.detail.item.value) {
       case "record":
       case "edit":
-        this._open(ev.detail.item.value, { speakerId: speaker.id, name: speaker.name, person: speaker.person ?? "" });
+        this._open(ev.detail.item.value, {
+          speakerId: speaker.id,
+          name: speaker.name,
+          person: speaker.person ?? "",
+          profile: { ...this._profiles[speaker.id] },
+        });
         break;
       case "copy":
         this._copy(speaker.id);
@@ -341,7 +377,7 @@ export class SeSpeakersTab extends LitElement {
           <ha-dropdown slot="end" placement="bottom-end" @click=${stopPropagation} @wa-select=${(e: DropdownSelectEvent) => this._onSpeakerMenu(s, e)}>
             <ha-icon-button slot="trigger" .label=${"Menu"} .path=${mdiDotsVertical}></ha-icon-button>
             <ha-dropdown-item value="record"><ha-svg-icon slot="icon" .path=${mdiMicrophone}></ha-svg-icon>Record more</ha-dropdown-item>
-            <ha-dropdown-item value="edit"><ha-svg-icon slot="icon" .path=${mdiPencil}></ha-svg-icon>Name and person</ha-dropdown-item>
+            <ha-dropdown-item value="edit"><ha-svg-icon slot="icon" .path=${mdiPencil}></ha-svg-icon>Edit profile</ha-dropdown-item>
             <ha-dropdown-item value="copy" .disabled=${holders.length >= this._online.length}>
               <ha-svg-icon slot="icon" .path=${mdiContentCopy}></ha-svg-icon>Copy to all displays
             </ha-dropdown-item>
@@ -422,19 +458,24 @@ export class SeSpeakersTab extends LitElement {
     const schema: HaFormSchema[] = [
       { name: "name", required: true, selector: { text: {} } },
       { name: "person", selector: { entity: { filter: { domain: "person" } } } },
+      ...(d.mode === "edit" ? PROFILE_SCHEMA : []),
     ];
-    const labels: Record<string, string> = { name: "Name", person: "Home Assistant person (optional)" };
+    const labels: Record<string, string> = { name: "Name", person: "Home Assistant person (optional)", ...PROFILE_LABELS };
+    const helpers: Record<string, string> = { notes: `${(d.profile.notes ?? "").length} / ${NOTES_MAX}. Assist reads this when ${d.name || "this person"} speaks.` };
     return html`<ha-dialog .open=${this._dialogOpen} header-title=${title} .preventScrimClose=${!form} @closed=${this._closeDialog}>
       ${form && d.mode !== "record"
         ? html`<ha-form
             .hass=${this.page.hass}
-            .data=${{ name: d.name, person: d.person }}
+            .data=${{ name: d.name, person: d.person, ...d.profile }}
             .schema=${schema}
             .disabled=${this._busy}
             .computeLabel=${(s: HaFormSchema) => labels[s.name] ?? s.name}
-            @value-changed=${(e: ValueChangedEvent<{ name?: string; person?: string }>) => {
+            .computeHelper=${(s: HaFormSchema) => helpers[s.name]}
+            @value-changed=${(e: ValueChangedEvent<{ name?: string; person?: string } & SpeakerProfile>) => {
               e.stopPropagation();
-              this._dialog = { ...d, name: e.detail.value.name ?? "", person: e.detail.value.person ?? "" };
+              const { name, person, calendar, media_player, language, notes } = e.detail.value;
+              const profile = { calendar, media_player, language, notes: notes?.slice(0, NOTES_MAX) };
+              this._dialog = { ...d, name: name ?? "", person: person ?? "", profile };
             }}
           ></ha-form>`
         : nothing}

@@ -124,6 +124,31 @@ def test_post_install_commands() -> None:
     assert steps.disable_stock_command(None) == steps.DISABLE_STOCK_OVERLAY_COMMAND
 
 
+@pytest.mark.parametrize(("sdk", "hidden"), [(None, False), (24, False), (29, False), (30, True), (33, True)])
+def test_post_install_hides_stock_bar(sdk: int | None, hidden: bool) -> None:
+    """android 11 and later always lose the stock corner buttons and keep the stock app running"""
+    commands = dict(steps.post_install_commands(sdk=sdk))
+    assert ("hide_stock_bar" in commands) is hidden
+    assert "disable_stock" not in commands
+    ids = _ids(steps.post_install_commands(sdk=sdk))
+    assert ids[-1] == "start"
+    if hidden:
+        assert commands["hide_stock_bar"] == steps.HIDE_STOCK_BAR_COMMAND
+        # the opt in disable already denies the overlay so the step is not doubled
+        assert "hide_stock_bar" not in dict(steps.post_install_commands(sdk=sdk, disable_stock=True))
+
+
+def test_hide_stock_bar_command() -> None:
+    """only the overlay mode changes and the result is read back"""
+    command = steps.HIDE_STOCK_BAR_COMMAND
+    assert command.startswith(f"appops set {steps.STOCK_PACKAGE} SYSTEM_ALERT_WINDOW deny;")
+    assert f"appops get {steps.STOCK_PACKAGE} SYSTEM_ALERT_WINDOW" in command
+    assert "force-stop" not in command
+    assert "pm disable" not in command
+    assert not steps.looks_failed("Stock corner buttons hidden")
+    assert steps.looks_failed("Error: the stock app could not be kept from drawing on top")
+
+
 def test_provision_command() -> None:
     """Token and settings are quoted for the shell."""
     command = steps.provision_command("tok'en", "client", "Home Assistant", {"webviewUrl": "http://ha:8123/"})

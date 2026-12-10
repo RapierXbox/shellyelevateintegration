@@ -14,6 +14,7 @@ from homeassistant.components.websocket_api.messages import event_message
 from homeassistant.config_entries import ConfigEntryState
 from homeassistant.core import HomeAssistant, callback
 from homeassistant.exceptions import HomeAssistantError
+from homeassistant.helpers import config_validation as cv
 from homeassistant.helpers.dispatcher import async_dispatcher_connect
 import voluptuous as vol
 
@@ -44,6 +45,7 @@ from .services import (
 from .settings import schema as schema_util
 from .settings.backups import async_get_backup_store
 from .settings.profiles import async_get_profile_manager
+from .speakers import NOTES_MAX, async_get_speaker_profiles, async_prune_profiles
 
 
 def _device(hass: HomeAssistant, entry_id: str) -> ShellyElevateIntegrationDevice:
@@ -389,6 +391,41 @@ async def ws_speakers_copy(hass: HomeAssistant, connection: ActiveConnection, ms
     return await _each(hass, [t for t in msg["targets"] if t != msg["source"]], put)
 
 
+@_cmd({vol.Required("type"): f"{DOMAIN}/speakers/profiles"})
+async def ws_speakers_profiles(
+    hass: HomeAssistant, connection: ActiveConnection, msg: dict[str, Any]
+) -> dict[str, Any]:
+    """Home Assistant profiles of all speakers, without those no display has any more."""
+    profiles = await async_get_speaker_profiles(hass)
+    await async_prune_profiles(hass, profiles)
+    return {"profiles": profiles.profiles}
+
+
+@_cmd(
+    {
+        vol.Required("type"): f"{DOMAIN}/speakers/profile_set",
+        vol.Required("speaker_id"): str,
+        vol.Optional("calendar"): vol.Any(None, "", cv.entity_domain("calendar")),
+        vol.Optional("media_player"): vol.Any(None, "", cv.entity_domain("media_player")),
+        vol.Optional("language"): vol.Any(None, vol.All(str, vol.Length(max=35))),
+        vol.Optional("notes"): vol.Any(None, vol.All(str, vol.Length(max=NOTES_MAX))),
+    }
+)
+async def ws_speakers_profile_set(
+    hass: HomeAssistant, connection: ActiveConnection, msg: dict[str, Any]
+) -> dict[str, Any]:
+    """Replace the Home Assistant profile of a speaker (shared by every display with that speaker)."""
+    profiles = await async_get_speaker_profiles(hass)
+    profile = profiles.put(msg["speaker_id"], msg)
+    for entry in hass.config_entries.async_loaded_entries(DOMAIN):
+        if is_panel_entry(entry):
+            continue
+        device: ShellyElevateIntegrationDevice = entry.runtime_data
+        if device.speaker.turn is not None and device.speaker.turn.speaker_id == msg["speaker_id"]:
+            device.async_speaker_changed()
+    return {"profile": profile}
+
+
 # --------------------------------------------------------------------------- dashboard login
 
 
@@ -667,7 +704,7 @@ async def ws_installer_info(hass: HomeAssistant, connection: ActiveConnection, m
         vol.Optional("dashboard_url"): vol.Any(str, None),
         vol.Optional("system_install", default=True): bool,
         vol.Optional("device_owner", default=True): bool,
-        vol.Optional("allow_firmware_update", default=False): bool,
+        vol.Optional("allow_firmware_update", default=True): bool,
         vol.Optional("firmware_version", default=None): vol.Any(None, str),
     }
 )
@@ -726,7 +763,7 @@ async def ws_firmware_options(hass: HomeAssistant, connection: ActiveConnection,
         vol.Required("type"): f"{DOMAIN}/installer/upgrade",
         vol.Required("entry_id"): str,
         vol.Optional("device_owner", default=True): bool,
-        vol.Optional("allow_firmware_update", default=False): bool,
+        vol.Optional("allow_firmware_update", default=True): bool,
         vol.Optional("firmware_version", default=None): vol.Any(None, str),
     }
 )
@@ -827,6 +864,8 @@ def async_setup_websocket(hass: HomeAssistant) -> None:
         ws_wake_words_install,
         ws_speakers_subscribe,
         ws_speakers_copy,
+        ws_speakers_profiles,
+        ws_speakers_profile_set,
         ws_ha_login_config,
         ws_ha_login_set_default,
         ws_ha_login_login,

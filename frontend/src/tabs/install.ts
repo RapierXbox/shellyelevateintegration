@@ -85,6 +85,7 @@ const PROVISION_LABELS: Record<string, string> = {
   doze_whitelist: "Exclude from battery optimisation",
   secure_settings: "Let the app switch ADB over Wi‑Fi",
   disable_stock: "Keep the stock Shelly app in the background",
+  hide_stock_bar: "Hide the stock Shelly corner buttons",
   stop: "Stop the app",
   start: "Start the app",
   wait_app: "Wait for the app to start",
@@ -117,6 +118,7 @@ const NON_FATAL = new Set([
   "doze_whitelist",
   "secure_settings",
   "disable_stock",
+  "hide_stock_bar",
   "stop",
   "start",
 ]);
@@ -126,6 +128,8 @@ const ANDROID_12_STEPS = new Set(["perm_bt_scan", "perm_bt_connect"]);
 /** Steps that only run before Android 12: older versions return no BLE scan results without location. */
 const BEFORE_ANDROID_12_STEPS = new Set(["perm_location", "location_on"]);
 const ANDROID_12 = 31;
+/** the stock corner buttons are only hidden from android 11 on (steps.hides_stock_bar) */
+const ANDROID_11 = 30;
 
 /** Steps of the system install, by the method the route check found (adb/system_install.py). */
 const SYSTEM_STEPS: Record<string, string[]> = {
@@ -172,10 +176,11 @@ const TAP_SEQUENCE_NEW = ["H", "F", "H", "H", "F", "F", "F", "F"];
 /** Step 1 instructions (the user-confirmed ADB steps), as config flow descriptions are written. */
 const ADB_STEPS_MARKDOWN = `Enable ADB once on the display.
 
-1. Connect Wi‑Fi (**Network**) and update the Shelly firmware.
+1. Connect Wi‑Fi (**Network**).
 2. In **General → About device** tap **Firmware version** (F) and **Hardware revision** (H): **${TAP_SEQUENCE.join(" ")}**, on firmware 2.8.4 and newer **${TAP_SEQUENCE_NEW.join(" ")}**. Keep each tap under 2 s apart.
 3. In **Developer options** enable **ADB debugging** and **ADB over Wi‑Fi**. Newer firmware also needs **ADB - WiFi** in the Shelly developer settings.
-4. Enter the IP address below.`;
+4. Enter the IP address below and press **Next**, then **Install**.
+5. When the display asks to **allow ADB debugging on this network**, tap **Allow**.`;
 
 /** Step states that count as finished for the progress bar. */
 const FINISHED = new Set<StepState["status"]>(["done", "failed", "warning", "skipped"]);
@@ -206,7 +211,7 @@ const provisionStepsFor = (opts: ProvisionOptions): StepState[] => {
     "doze_whitelist",
     "secure_settings",
   );
-  if (opts.disable_stock) ids.push("disable_stock");
+  ids.push(opts.disable_stock ? "disable_stock" : "hide_stock_bar");
   ids.push("start", ...FINAL_STEPS);
   return ids.map((id) => ({ id, label: PROVISION_LABELS[id] ?? id, status: "pending" }));
 };
@@ -244,11 +249,9 @@ const stepDetail = (ev: StepEvent, current?: string): string | undefined => {
 const OPTION_LABELS: Record<string, [string, string?]> = {
   install_app: ["Install the Shelly Elevate app"],
   release: ["App version"],
-  firmware_version: ["Shelly firmware"],
-  system_install: ["System install (recommended)", "Restarts the display once."],
-  device_owner: ["Device owner"],
-  allow_firmware_update: ["Allow a Shelly firmware update", "Needed on older firmware."],
+  firmware_version: ["Shelly firmware", "Newer models install through it. Older firmware gets updated."],
   disable_stock: ["Keep the stock app in the background"],
+  advanced: ["Advanced"],
   profile_id: ["Settings profile"],
   dashboard_url: ["Dashboard URL"],
 };
@@ -353,7 +356,7 @@ export class SeInstallTab extends LitElement {
       dashboard_url: null,
       system_install: true,
       device_owner: true,
-      allow_firmware_update: false,
+      allow_firmware_update: true,
       firmware_version: null,
     };
     this._provState = "idle";
@@ -367,7 +370,7 @@ export class SeInstallTab extends LitElement {
     this._upgrade = null;
     this._upgradeCheck = null;
     this._upgradeCheckError = "";
-    this._upgradeOpts = { device_owner: true, allow_firmware_update: false, firmware_version: null };
+    this._upgradeOpts = { device_owner: true, allow_firmware_update: true, firmware_version: null };
     this._fallback = null;
   }
 
@@ -466,7 +469,7 @@ export class SeInstallTab extends LitElement {
     this._stage = "provision";
     this._upgradeCheck = null;
     this._upgradeCheckError = "";
-    this._upgradeOpts = { device_owner: true, allow_firmware_update: false, firmware_version: null };
+    this._upgradeOpts = { device_owner: true, allow_firmware_update: true, firmware_version: null };
     // after every await: a reply for a screen that was left or replaced meanwhile is dropped
     const current = () => seq === this._upgradeSeq && this._upgrade === target;
     await this._loadFirmware();
@@ -492,7 +495,9 @@ export class SeInstallTab extends LitElement {
     this._provState = "running";
     const method = this._upgradeCheck?.route.method;
     const ids = ["adb_connect", "route_check", ...(method ? SYSTEM_STEPS[method] : PLAIN_INSTALL_STEPS)];
-    ids.push("perm_audio", "write_settings", "overlay", "usage_stats", "doze_whitelist", "secure_settings", "start", "wait_app");
+    ids.push("perm_audio", "write_settings", "overlay", "usage_stats", "doze_whitelist", "secure_settings");
+    if (method === "gen2") ids.push("hide_stock_bar");
+    ids.push("start", "wait_app");
     this._provSteps = ids.map((id) => ({ id, label: PROVISION_LABELS[id] ?? id, status: "pending" }));
     try {
       this._unsub = await this.api.subscribeUpgrade(target.entryId, this._upgradeOpts, (ev) => this._provisionEvent(ev));
@@ -677,6 +682,9 @@ export class SeInstallTab extends LitElement {
     if (ev.step === "root_check" && ev.status === "done" && (ev.sdk ?? 0) >= ANDROID_12) {
       steps = steps.filter((s) => !BEFORE_ANDROID_12_STEPS.has(s.id));
     }
+    if (ev.step === "root_check" && ev.status === "done" && !((ev.sdk ?? 0) >= ANDROID_11)) {
+      steps = steps.filter((s) => s.id !== "hide_stock_bar");
+    }
     if (ev.step === "route_check" && ev.status === "done" && ev.method && SYSTEM_STEPS[ev.method]) {
       steps = this._withSystemSteps(steps, SYSTEM_STEPS[ev.method]);
     }
@@ -803,7 +811,7 @@ export class SeInstallTab extends LitElement {
     return html`
       <p>Enable ADB once on the display.</p>
       <ol>
-        <li>Connect Wi‑Fi (<b>Network</b>) and update the Shelly firmware.</li>
+        <li>Connect Wi‑Fi (<b>Network</b>).</li>
         <li>
           In <b>General → About device</b> tap <b>Firmware version</b> (F) and <b>Hardware revision</b> (H):
           <b>${TAP_SEQUENCE.join(" ")}</b>, on firmware 2.8.4 and newer <b>${TAP_SEQUENCE_NEW.join(" ")}</b>. Keep each
@@ -813,7 +821,8 @@ export class SeInstallTab extends LitElement {
           In <b>Developer options</b> enable <b>ADB debugging</b> and <b>ADB over Wi‑Fi</b>. Newer firmware also needs
           <b>ADB - WiFi</b> in the Shelly developer settings.
         </li>
-        <li>Enter the IP address below.</li>
+        <li>Enter the IP address below and press <b>Next</b>, then <b>Install</b>.</li>
+        <li>When the display asks to <b>allow ADB debugging on this network</b>, tap <b>Allow</b>.</li>
       </ol>
     `;
   }
@@ -860,6 +869,11 @@ export class SeInstallTab extends LitElement {
     };
   }
 
+  /** collapsed section for the options most installs leave alone */
+  private _advancedSchema(schema: HaFormSchema[]): HaFormSchema {
+    return { name: "advanced", type: "expandable", flatten: true, title: "Advanced", schema };
+  }
+
   private _optionsSchema(): HaFormSchema[] {
     const releases = this._info?.releases ?? [];
     const latestLabel = (beta: boolean) => {
@@ -892,15 +906,6 @@ export class SeInstallTab extends LitElement {
     return [
       { name: "install_app", selector: { boolean: {} } },
       ...(this._opts.install_app ? [release] : []),
-      ...(this._opts.install_app ? [{ name: "system_install", selector: { boolean: {} } }] : []),
-      ...(this._opts.install_app && this._opts.system_install
-        ? [
-            { name: "device_owner", selector: { boolean: {} } },
-            this._firmwareSchema(),
-            { name: "allow_firmware_update", selector: { boolean: {} } },
-          ]
-        : []),
-      { name: "disable_stock", selector: { boolean: {} } },
       {
         name: "profile_id",
         required: true,
@@ -915,6 +920,10 @@ export class SeInstallTab extends LitElement {
         },
       },
       { name: "dashboard_url", selector: { text: { type: "url" } } },
+      this._advancedSchema([
+        ...(this._opts.install_app ? [this._firmwareSchema()] : []),
+        { name: "disable_stock", selector: { boolean: {} } },
+      ]),
     ];
   }
 
@@ -943,9 +952,10 @@ export class SeInstallTab extends LitElement {
           channel: picked === "beta" ? "beta" : "stable",
           version: picked.startsWith(VERSION_PREFIX) ? picked.slice(VERSION_PREFIX.length) : null,
           disable_stock: !!v.disable_stock,
-          system_install: !!v.system_install,
-          device_owner: !!v.device_owner,
-          allow_firmware_update: !!v.allow_firmware_update,
+          // the system install as device owner is always tried and may update older shelly firmware
+          system_install: true,
+          device_owner: true,
+          allow_firmware_update: true,
           firmware_version: v.firmware_version && v.firmware_version !== "latest" ? v.firmware_version : null,
           profile_id: v.profile_id && v.profile_id !== NO_PROFILE ? v.profile_id : null,
           dashboard_url: v.dashboard_url || null,
@@ -1172,22 +1182,14 @@ export class SeInstallTab extends LitElement {
           ${gen2
             ? html`<ha-form
                 .hass=${this.page.hass}
-                .data=${{ ...this._upgradeOpts, firmware_version: this._upgradeOpts.firmware_version ?? "latest" }}
-                .schema=${[
-                  { name: "device_owner", selector: { boolean: {} } },
-                  this._firmwareSchema(),
-                  { name: "allow_firmware_update", selector: { boolean: {} } },
-                ]}
+                .data=${{ firmware_version: this._upgradeOpts.firmware_version ?? "latest" }}
+                .schema=${[this._advancedSchema([this._firmwareSchema()])]}
                 .computeLabel=${(s: HaFormSchema) => OPTION_LABELS[s.name]?.[0] ?? s.name}
                 .computeHelper=${(s: HaFormSchema) => OPTION_LABELS[s.name]?.[1]}
-                @value-changed=${(e: ValueChangedEvent<Partial<UpgradeOptions & { firmware_version: string }>>) => {
+                @value-changed=${(e: ValueChangedEvent<{ firmware_version?: string }>) => {
                   e.stopPropagation();
                   const fv = e.detail.value.firmware_version;
-                  this._upgradeOpts = {
-                    device_owner: !!e.detail.value.device_owner,
-                    allow_firmware_update: !!e.detail.value.allow_firmware_update,
-                    firmware_version: fv && fv !== "latest" ? fv : null,
-                  };
+                  this._upgradeOpts = { ...this._upgradeOpts, firmware_version: fv && fv !== "latest" ? fv : null };
                 }}
               ></ha-form>`
             : nothing}

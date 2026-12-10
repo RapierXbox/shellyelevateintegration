@@ -121,6 +121,12 @@ export interface WakeWordModel {
   stem: string;
   phrase: string;
   has_json: boolean;
+  /** folder version in its repo */
+  version: number;
+  /** the newest version of this word in its repo */
+  latest: boolean;
+  /** GitHub repo the model comes from */
+  repo: string;
   /** The display already has a wake word with this phrase. */
   installed: boolean;
 }
@@ -201,6 +207,15 @@ export interface Speaker {
   name: string;
   person: string | null;
   samples: { id: string; kind: "wake" | "free"; source: "enrolled" | "claimed" | "learned"; audio: boolean }[];
+}
+
+/** What Home Assistant knows about a speaker, shared by all displays (all fields optional). */
+export interface SpeakerProfile {
+  calendar?: string;
+  media_player?: string;
+  language?: string;
+  /** read to the voice assistant when this person speaks, at most 200 characters */
+  notes?: string;
 }
 
 export interface SpeakerList {
@@ -542,6 +557,15 @@ export class ElevateApi {
         targets,
       })
     ).results;
+  }
+
+  /** Profiles by speaker id; profiles of speakers no display has any more are dropped. */
+  async speakerProfiles(): Promise<Record<string, SpeakerProfile>> {
+    return (await this.ws<{ profiles: Record<string, SpeakerProfile> }>("speakers/profiles")).profiles;
+  }
+
+  async speakerProfileSet(speakerId: string, profile: SpeakerProfile): Promise<SpeakerProfile> {
+    return (await this.ws<{ profile: SpeakerProfile }>("speakers/profile_set", { speaker_id: speakerId, ...profile })).profile;
   }
 
   // dashboard login

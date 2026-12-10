@@ -85,7 +85,7 @@ class ProvisionOptions:
     Falls back to a plain app install where neither works (see adb/system.py)."""
     device_owner: bool = True
     """Newer models: make Shelly Elevate the device owner instead of the stock app (the revert gives it back)."""
-    allow_firmware_update: bool = False
+    allow_firmware_update: bool = True
     """Newer models: the run may update the Shelly firmware when the display is behind Shelly's current one."""
     firmware_version: str | None = None
     """Newer models: a pinned archive version for the root route, None for Shelly's current firmware."""
@@ -97,7 +97,7 @@ class UpgradeOptions:
 
     entry_id: str
     device_owner: bool = True
-    allow_firmware_update: bool = False
+    allow_firmware_update: bool = True
     firmware_version: str | None = None
     adb_port: int = steps.ADB_PORT
 

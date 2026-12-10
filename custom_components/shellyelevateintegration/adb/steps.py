@@ -317,6 +317,20 @@ it without root. The output says which of the two applied; `revert_commands` und
 """
 
 
+HIDE_STOCK_BAR_COMMAND = (
+    f"appops set {STOCK_PACKAGE} SYSTEM_ALERT_WINDOW deny;"
+    f" appops get {STOCK_PACKAGE} SYSTEM_ALERT_WINDOW | grep -q 'SYSTEM_ALERT_WINDOW: deny'"
+    " && echo 'Stock corner buttons hidden'"
+    " || echo 'Error: the stock app could not be kept from drawing on top'"
+)
+"""hides the back and home buttons the stock home app puts in the top right corner over any other app
+
+the stock app shows them with a touch blocking strip on the left edge whenever its home screen
+pauses. both are system overlay windows so the deny hides them at once without stopping the
+stock app which keeps running as the home app. revert_commands sets the mode back to default
+"""
+
+
 def disable_stock_command(sdk: int | None) -> str:
     """The command that keeps the stock app from covering ShellyElevate on this Android version.
 
@@ -329,10 +343,16 @@ def disable_stock_command(sdk: int | None) -> str:
     return DISABLE_STOCK_OVERLAY_COMMAND
 
 
+def hides_stock_bar(sdk: int | None) -> bool:
+    """whether the install always hides the stock corner buttons (android 11 and later where the stock app stays)"""
+    return sdk is not None and sdk >= ANDROID_11
+
+
 def post_install_commands(*, sdk: int | None = None, disable_stock: bool = False) -> list[tuple[str, str]]:
     """ADB shell commands run after installing the app. Failures are not fatal.
 
     `disable_stock` keeps the stock app from covering ShellyElevate (see disable_stock_command).
+    without it android 11 and later still get the stock corner buttons hidden (HIDE_STOCK_BAR_COMMAND).
     ShellyElevate is no home app (its lite mode keeps the stock UI): it starts on boot and brings
     itself back whenever the home app is in front, so a disabled stock app leaves the display
     without a home app and an enabled one stays the home app.
@@ -340,6 +360,8 @@ def post_install_commands(*, sdk: int | None = None, disable_stock: bool = False
     steps = permission_commands(sdk=sdk)
     if disable_stock:
         steps.append(("disable_stock", disable_stock_command(sdk)))
+    elif hides_stock_bar(sdk):
+        steps.append(("hide_stock_bar", HIDE_STOCK_BAR_COMMAND))
     steps.append(("start", f"am start -n {APP_ACTIVITY}"))
     return steps
 
