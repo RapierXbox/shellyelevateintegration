@@ -3,10 +3,10 @@
 from __future__ import annotations
 
 from collections.abc import Callable
-import time
+from typing import Any, Final
 
 from habluetooth import BaseHaRemoteScanner
-from homeassistant.components.bluetooth import BluetoothScanningMode, async_register_scanner
+from homeassistant.components.bluetooth import MONOTONIC_TIME, BluetoothScanningMode, async_register_scanner
 from homeassistant.core import HomeAssistant, callback
 from homeassistant.helpers import device_registry as dr
 
@@ -14,7 +14,9 @@ from .api import CHANNEL_BLE, parse_ble_batch
 from .const import DOMAIN
 from .device import ShellyElevateIntegrationDevice
 
-ADDRESS_TYPES = {0: "public", 1: "random"}
+# shared and never mutated since habluetooth copies the details into each BLEDevice
+_PUBLIC: Final[dict[str, Any]] = {"address_type": "public"}
+_RANDOM: Final[dict[str, Any]] = {"address_type": "random"}
 
 
 class ShellyElevateIntegrationBleScanner(BaseHaRemoteScanner):
@@ -22,16 +24,15 @@ class ShellyElevateIntegrationBleScanner(BaseHaRemoteScanner):
 
     @callback
     def async_on_batch(self, payload: bytes) -> None:
-        """Feed a batch of advertisements."""
-        now = time.monotonic()
+        """Feed a batch of advertisements.
+
+        The display batches for a fraction of a second, so the arrival time stands in for when the
+        adverts were heard. The clock is the coarse monotonic one habluetooth compares against.
+        """
+        now = MONOTONIC_TIME()
+        on_advertisement = self._async_on_raw_advertisement
         for adv in parse_ble_batch(payload):
-            self._async_on_raw_advertisement(
-                adv.address,
-                adv.rssi,
-                adv.data,
-                {"address_type": ADDRESS_TYPES.get(adv.address_type, "public")},
-                now,
-            )
+            on_advertisement(adv.address, adv.rssi, adv.data, _RANDOM if adv.address_type == 1 else _PUBLIC, now)
 
 
 @callback
@@ -48,8 +49,8 @@ def async_setup_bluetooth(hass: HomeAssistant, device: ShellyElevateIntegrationD
         requested_mode=BluetoothScanningMode.ACTIVE,
         current_mode=BluetoothScanningMode.ACTIVE,
     )
+    # same order as the esphome proxy: registering restores the saved history and then the watchdog starts
     unsubs: list[Callable[[], None]] = [
-        scanner.async_setup(),
         async_register_scanner(
             hass,
             scanner,
@@ -58,6 +59,7 @@ def async_setup_bluetooth(hass: HomeAssistant, device: ShellyElevateIntegrationD
             source_config_entry_id=device.entry.entry_id,
             source_device_id=device.device_entry_id,
         ),
+        scanner.async_setup(),
         device.client.subscribe_binary(CHANNEL_BLE, scanner.async_on_batch),
     ]
 
