@@ -19,6 +19,11 @@ from .const import MAC
 ADVERT = bytes([2, 1, 6, 5, 9]) + b"Tag1" + bytes([3, 3, 0x0F, 0x18])
 
 
+def _push(display: FakeDisplay, address: str, address_type: int, rssi: int, data: bytes) -> None:
+    advert = BleAdvertisement(address=address, address_type=address_type, rssi=rssi, data=data)
+    display.client.push_binary(CHANNEL_BLE, encode_ble_batch([advert]))
+
+
 def _scanner(hass: HomeAssistant):
     return next((scanner for scanner in bluetooth.async_current_scanners(hass) if scanner.source == MAC.upper()), None)
 
@@ -44,6 +49,44 @@ async def test_scanner_registered(hass: HomeAssistant, init_integration: MockCon
     assert info.name == "Tag1"
     assert info.rssi == -60
     assert info.source == MAC.upper()
+    assert info.device.details["address_type"] == "random"
+    assert info.time <= bluetooth.MONOTONIC_TIME()
+    other = bluetooth.async_last_service_info(hass, "11:22:33:44:55:77", connectable=False)
+    assert other is not None
+    assert other.device.details["address_type"] == "public"
+
+
+async def test_scanner_padded_and_repeated_adverts(
+    hass: HomeAssistant, init_integration: MockConfigEntry, display: FakeDisplay
+) -> None:
+    """Older apps send the zero padded legacy advert; a repeat only refreshes the RSSI."""
+    padded = ADVERT + bytes(62 - len(ADVERT))
+    _push(display, "11:22:33:44:55:88", 0, -80, padded)
+    _push(display, "11:22:33:44:55:88", 0, -75, padded)
+    await hass.async_block_till_done()
+    info = bluetooth.async_last_service_info(hass, "11:22:33:44:55:88", connectable=False)
+    assert info is not None
+    assert info.name == "Tag1"
+    assert info.rssi == -75
+    assert info.service_uuids == ["0000180f-0000-1000-8000-00805f9b34fb"]
+
+
+async def test_scanner_keeps_history_across_toggle(
+    hass: HomeAssistant, init_integration: MockConfigEntry, display: FakeDisplay
+) -> None:
+    """Turning the proxy off and on again restores what the scanner had seen."""
+    _push(display, "11:22:33:44:55:99", 1, -50, ADVERT)
+    await hass.async_block_till_done()
+    display.client.push({"type": "settings_changed", "changes": {"bleScannerEnabled": False}})
+    async_fire_time_changed(hass, dt_util.utcnow() + timedelta(seconds=3))
+    await hass.async_block_till_done()
+    assert _scanner(hass) is None
+    display.client.push({"type": "settings_changed", "changes": {"bleScannerEnabled": True}})
+    async_fire_time_changed(hass, dt_util.utcnow() + timedelta(seconds=6))
+    await hass.async_block_till_done()
+    scanner = _scanner(hass)
+    assert scanner is not None
+    assert "11:22:33:44:55:99" in scanner.discovered_addresses
 
 
 async def test_scanner_follows_setting(
