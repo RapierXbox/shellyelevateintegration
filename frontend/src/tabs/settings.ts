@@ -546,9 +546,8 @@ export class SeSettingsTab extends LitElement {
       );
       // another display or group was chosen meanwhile: these changes are not for that one
       if (entryId !== this.entryId || targets.join() !== this._targetIds.join()) return;
-      await this._load();
       // what did not reach every display stays an unsaved change so it can be tried again
-      if (failed.length && entryId === this.entryId && this._data) this._edits = { ...changes, ...this._edits };
+      await this._loadKeepingEdits(failed.length ? [] : Object.keys(changes));
     } finally {
       this._saving = false;
     }
