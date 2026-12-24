@@ -669,6 +669,21 @@
     "apk_checksum_mismatch": {
       "message": "The checksum of the APK file does not match."
     },
+    "thinking_no_tts": {
+      "message": "Home Assistant has no text-to-speech engine. Set one up first."
+    },
+    "thinking_no_phrases": {
+      "message": "Enter at least one phrase"
+    },
+    "thinking_tts_failed": {
+      "message": "The voice could not speak the phrases: {error}"
+    },
+    "thinking_too_large": {
+      "message": "The clips are larger than 512 KB. Use shorter phrases."
+    },
+    "thinking_unsupported": {
+      "message": "The app on {device} is too old for spoken thinking sounds. Update it first."
+    },
     "wake_word_list_failed": {
       "message": "Could not fetch the wake word list from GitHub: {error}"
     },

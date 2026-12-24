@@ -18,7 +18,7 @@ from homeassistant.helpers import config_validation as cv
 from homeassistant.helpers.dispatcher import async_dispatcher_connect
 import voluptuous as vol
 
-from . import wake_words
+from . import thinking, wake_words
 from .adb.apk import async_get_releases
 from .api import SettingDef, ShellyElevateIntegrationError
 from .api.app_schema import APP_RULES, app_schema
@@ -333,6 +333,46 @@ async def ws_wake_words_install(
     """Download a wake word from the catalog to the display and use it."""
     device = _device(hass, msg["entry_id"])
     return {"id": await wake_words.async_install(hass, device, msg["source"], msg["path"])}
+
+
+# --------------------------------------------------------------------------- spoken thinking sounds
+
+
+@_cmd({vol.Required("type"): f"{DOMAIN}/thinking/defaults", vol.Required("entry_id"): str})
+async def ws_thinking_defaults(
+    hass: HomeAssistant, connection: ActiveConnection, msg: dict[str, Any]
+) -> dict[str, Any]:
+    """Voice of the display and phrases per language for the generate dialog."""
+    return thinking.speech_defaults(hass, _device(hass, msg["entry_id"]))
+
+
+@_cmd(
+    {
+        vol.Required("type"): f"{DOMAIN}/thinking/generate",
+        vol.Required("entry_ids"): vol.All([str], vol.Length(min=1)),
+        vol.Required("engine_id"): str,
+        vol.Optional("language"): vol.Any(None, str),
+        vol.Optional("voice"): vol.Any(None, str),
+        vol.Required("phrases"): vol.All(
+            [vol.All(str, vol.Length(max=thinking.MAX_PHRASE_LENGTH))],
+            vol.Length(min=1, max=thinking.MAX_PHRASES),
+        ),
+    }
+)
+async def ws_thinking_generate(
+    hass: HomeAssistant, connection: ActiveConnection, msg: dict[str, Any]
+) -> dict[str, Any]:
+    """Speak the phrases once and use them as the thinking sound of every given display."""
+    clips = await thinking.async_generate(
+        hass, msg["phrases"], msg["engine_id"], msg.get("language") or None, msg.get("voice") or None
+    )
+
+    async def send(device: ShellyElevateIntegrationDevice) -> dict[str, Any]:
+        await thinking.async_send(device, clips["name"], clips["data"])
+        return {"ok": True}
+
+    sent = await _each(hass, msg["entry_ids"], send)
+    return {**sent, "count": clips["count"], "skipped": clips["skipped"], "failed": clips["failed"]}
 
 
 # --------------------------------------------------------------------------- speakers
@@ -862,6 +902,8 @@ def async_setup_websocket(hass: HomeAssistant) -> None:
         ws_command,
         ws_wake_words_catalog,
         ws_wake_words_install,
+        ws_thinking_defaults,
+        ws_thinking_generate,
         ws_speakers_subscribe,
         ws_speakers_copy,
         ws_speakers_profiles,

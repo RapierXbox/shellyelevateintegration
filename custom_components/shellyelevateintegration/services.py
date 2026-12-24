@@ -166,7 +166,15 @@ async def async_profile_diff(
     """What applying a profile would change on a display."""
     manager = await async_get_profile_manager(hass)
     await device.async_refresh_settings()
-    target = manager.settings_for_device(profile_id, await device.async_get_schema(), await device.async_known_keys())
+    schema = await device.async_get_schema()
+    target = manager.settings_for_device(profile_id, schema, await device.async_known_keys())
+    # a profile from before there was a choice of sounds brings only the file
+    if (
+        target.get("voiceThinkingSoundFile")
+        and "voiceThinkingSoundSource" not in target
+        and any(item.key == "voiceThinkingSoundSource" for item in schema or ())
+    ):
+        target["voiceThinkingSoundSource"] = "file"
     return schema_util.diff(device.settings, target)
 
 

@@ -80,6 +80,23 @@ async def test_profiles(hass: HomeAssistant, init_integration: MockConfigEntry, 
         await _call(hass, "apply_profile", {ATTR_DEVICE_ID: device_id, "profile": "nope"})
 
 
+async def test_old_profile_selects_its_sound(
+    hass: HomeAssistant, init_integration: MockConfigEntry, display: FakeDisplay
+) -> None:
+    """A profile from before there was a choice of sounds also selects the file it brings."""
+    device_id = _device_id(hass, init_integration)
+    manager = await async_get_profile_manager(hass)
+    await manager.async_save_profile(
+        "Old",
+        {"voiceThinkingSoundFile": "hm.mp3"},
+        profile_id="old",
+        files={"voiceThinkingSoundFile": {"name": "hm.mp3", "data_b64": "SUQz"}},
+    )
+    await _call(hass, "apply_profile", {ATTR_DEVICE_ID: device_id, "profile": "old"})
+    assert display.writes == [{"voiceThinkingSoundSource": "file"}]
+    assert [p["name"] for action, p in display.commands if action == "settings.file"] == ["hm.mp3"]
+
+
 async def test_copy_settings(
     hass: HomeAssistant,
     init_integration: MockConfigEntry,

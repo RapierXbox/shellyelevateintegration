@@ -1,5 +1,5 @@
 import { LitElement, type PropertyValues, type TemplateResult, css, html, nothing } from "lit";
-import { mdiCogs, mdiContentCopy, mdiContentSave, mdiDownload } from "@mdi/js";
+import { mdiCheckboxMultipleMarkedOutline, mdiCogs, mdiContentCopy, mdiContentSave, mdiDownload } from "@mdi/js";
 import {
   type DeviceSummary,
   ElevateApi,
@@ -45,12 +45,19 @@ import {
   same,
   settingRowStyles,
 } from "../setting-controls";
+import { type GroupData, changesFor, groupLock, groupNote } from "../group";
 import type { KeyOption } from "../components/key-picker";
+import type { SeSpeechDialog } from "../components/speech-dialog";
 import "../components/key-picker";
+import "../components/speech-dialog";
 import { type Visibility, VisibilityEvaluator, visibilityHint } from "../visibility";
 
 /** The wake word model: a dropdown of the installed models with an upload next to it. */
 const WAKE_MODEL_KEY = "voiceWakeModelName";
+/** the zip of spoken thinking sounds: generated here instead of uploaded */
+const SPEECH_KEY = "voiceThinkingSpeechFile";
+const SOUND_KEY = "voiceThinkingSoundSource";
+const SOUND_FILE_KEY = "voiceThinkingSoundFile";
 /** what the display takes per wake word file */
 const MAX_WAKE_WORD_BYTES = 2 * 1024 * 1024;
 
@@ -67,7 +74,7 @@ const KEYS_MODE_OPTIONS = [
 ];
 
 type KeysMode = "all" | "selected";
-type Dialog = "" | "export" | "copy" | "profile" | "wakeword";
+type Dialog = "" | "export" | "copy" | "profile" | "wakeword" | "group";
 
 /** rows the download dialog renders at once; a search narrows the rest */
 const WAKE_WORD_ROWS = 60;
@@ -96,6 +103,8 @@ export class SeSettingsTab extends LitElement {
     api: { attribute: false },
     devices: { attribute: false },
     entryId: {},
+    group: { attribute: false },
+    _groupData: { state: true },
     narrow: { type: Boolean, reflect: true },
     _data: { state: true },
     _loading: { state: true },
@@ -123,6 +132,9 @@ export class SeSettingsTab extends LitElement {
   declare api: ElevateApi;
   declare devices: DeviceSummary[];
   declare entryId: string;
+  /** Further displays every change is also saved to. */
+  declare group: string[];
+  declare _groupData: GroupData;
   declare narrow: boolean;
   declare _data: SettingsGetResult | null;
   declare _loading: boolean;
@@ -153,6 +165,9 @@ export class SeSettingsTab extends LitElement {
   private _loadedFor = "";
   /** Last state sent with `se-unsaved`. */
   private _reportedUnsaved = "";
+  /** the further displays `_groupData` was (or is being) read for */
+  private _groupFor = "";
+  private _groupRun = 0;
   /** Dialog whose content stays rendered until its closing animation is done. */
   private _openDialogName: Dialog = "";
   /** Live setting changes of the display in `_subscribedFor`. */
@@ -163,6 +178,8 @@ export class SeSettingsTab extends LitElement {
     super();
     this.devices = [];
     this.entryId = "";
+    this.group = [];
+    this._groupData = {};
     this.narrow = false;
     this._data = null;
     this._loading = false;
@@ -199,6 +216,9 @@ export class SeSettingsTab extends LitElement {
   protected willUpdate(changed: PropertyValues<this>): void {
     if ((changed.has("entryId") || changed.has("api")) && this.api && this.entryId && this.entryId !== this._loadedFor) {
       this._load();
+    } else if (this.api && this._others.join() !== this._groupFor) {
+      // chosen or removed, or a display of the group was reloaded
+      this._loadGroup();
     }
   }
 
@@ -208,12 +228,25 @@ export class SeSettingsTab extends LitElement {
     const key = count ? `${count}:${this.entryId}` : "";
     if (key !== this._reportedUnsaved) {
       this._reportedUnsaved = key;
-      fireEvent(this, "se-unsaved", count ? { count, name: this._device?.name ?? "the display" } : null);
+      fireEvent(this, "se-unsaved", count ? { count, name: this._targetName } : null);
     }
   }
 
   private get _device(): DeviceSummary | undefined {
     return this.devices.find((d) => d.entry_id === this.entryId);
+  }
+
+  /** The displays a change is saved to. */
+  private get _targetIds(): string[] {
+    return [this.entryId, ...this._others];
+  }
+
+  private get _others(): string[] {
+    return this.group.filter((id) => id !== this.entryId && this.devices.some((d) => d.entry_id === id && isLoaded(d)));
+  }
+
+  private get _targetName(): string {
+    return this._others.length ? plural(this._targetIds.length, "display") : (this._device?.name ?? "the display");
   }
 
   private get _editCount(): number {
@@ -255,6 +288,8 @@ export class SeSettingsTab extends LitElement {
     this._loading = true;
     this._error = "";
     try {
+      // not waited for: an unreachable display of the group must not hold up this one
+      this._loadGroup();
       const data = await this.api.settingsGet(entryId);
       if (entryId !== this.entryId) return;
       this._data = data;
@@ -266,6 +301,44 @@ export class SeSettingsTab extends LitElement {
     } finally {
       if (entryId === this.entryId) this._loading = false;
     }
+  }
+
+  /** Settings of the further displays; one that cannot be read stays in the group and is named. */
+  private async _loadGroup(): Promise<void> {
+    const ids = this._others;
+    const run = ++this._groupRun;
+    this._groupFor = ids.join();
+    const data: GroupData = {};
+    this._groupData = Object.fromEntries(Object.entries(this._groupData).filter(([id]) => ids.includes(id)));
+    await Promise.all(
+      ids.map(async (id) => {
+        try {
+          data[id] = await this.api.settingsGet(id);
+        } catch (err) {
+          data[id] = { error: errorMessage(err) };
+        }
+      }),
+    );
+    // the group may have changed or been read again meanwhile
+    if (run === this._groupRun) this._groupData = data;
+  }
+
+  /** Every further display was read (or could not be), so its limits are known before saving. */
+  private get _groupReady(): boolean {
+    return this._others.every((id) => id in this._groupData);
+  }
+
+  /** Read the settings again without losing unsaved changes, except those of `drop`. */
+  private async _loadKeepingEdits(drop: string[] = []): Promise<void> {
+    const entryId = this.entryId;
+    const edits = Object.fromEntries(Object.entries(this._edits).filter(([key]) => !drop.includes(key)));
+    const text = Object.fromEntries(Object.entries(this._text).filter(([key]) => !drop.includes(key)));
+    const invalid = new Set([...this._invalid].filter((key) => !drop.includes(key)));
+    await this._load();
+    if (entryId !== this.entryId || !this._data) return;
+    this._edits = edits;
+    this._text = text;
+    this._invalid = invalid;
   }
 
   private _subscribe(entryId: string): void {
@@ -292,7 +365,7 @@ export class SeSettingsTab extends LitElement {
     const edits = { ...this._edits };
     const text = { ...this._text };
     for (const [key, value] of Object.entries(changes)) {
-      if (key in edits && !same(edits[key], value)) continue;
+      if (key in edits && (!same(edits[key], value) || this._neededByGroup(key, value))) continue;
       delete edits[key];
       // input text of a field that is not being edited shows the new value
       if (!this._invalid.has(key)) delete text[key];
@@ -312,7 +385,7 @@ export class SeSettingsTab extends LitElement {
   private _confirmDiscard(): Promise<boolean> {
     return confirmDialog(this, {
       title: "Discard unsaved changes?",
-      text: `${plural(this._editCount, "setting")} changed on ${this._device?.name ?? "this display"} will be lost.`,
+      text: `${plural(this._editCount, "setting")} changed on ${this._targetName} will be lost.`,
       confirmText: "Discard",
       destructive: true,
     });
@@ -337,9 +410,31 @@ export class SeSettingsTab extends LitElement {
 
   private _setValue(key: string, value: unknown): void {
     const edits = { ...this._edits };
-    if (same(value, this._original(key))) delete edits[key];
+    // the value of this display is still a change when another one of the group has a different one
+    if (same(value, this._original(key)) && !this._neededByGroup(key, value)) delete edits[key];
     else edits[key] = value;
     this._edits = edits;
+  }
+
+  private _note(key: string, value: unknown) {
+    const def = this._data?.schema.find((d) => d.key === key);
+    if (!def || !this._others.length) return { differs: false, text: [] };
+    return groupNote(this._groupData, this.devices, def, value, !!(def.secret || this._data?.secret.includes(key)));
+  }
+
+  /** Another display of the group has a different value, or may have one because it was not read. */
+  private _neededByGroup(key: string, value: unknown): boolean {
+    if (!this._others.length) return false;
+    return this._note(key, value).differs || this._others.some((id) => !("schema" in (this._groupData[id] ?? {})));
+  }
+
+  /** Forget the change of one setting. */
+  private _dropEdit(key: string): void {
+    const { [key]: _edit, ...edits } = this._edits;
+    const { [key]: _text, ...text } = this._text;
+    this._edits = edits;
+    this._text = text;
+    this._invalid = new Set([...this._invalid].filter((k) => k !== key));
   }
 
   private _setText(def: SettingDef, text: string): void {
@@ -362,18 +457,23 @@ export class SeSettingsTab extends LitElement {
     for (const key of this._invalid) delete changes[key];
     const keys = Object.keys(changes);
     if (!keys.length) return;
+    if (this._others.length) {
+      if (this._groupReady) await this._saveGroup(changes);
+      return;
+    }
+    const { entryId, _data: data } = this;
+    const name = this._device?.name ?? "the display";
     this._saving = true;
     try {
-      const result = await this.api.settingsSet(this.entryId, changes);
+      const result = await this.api.settingsSet(entryId, changes);
       const ignored = result.ignored ?? [];
       const saved = keys.filter((key) => !ignored.includes(key));
-      const label = (key: string): string => this._data?.schema.find((d) => d.key === key)?.label || key;
-      const restart = this._data.schema.filter((d) => d.requires_restart && saved.includes(d.key));
+      const label = (key: string): string => data.schema.find((d) => d.key === key)?.label || key;
+      const restart = data.schema.filter((d) => d.requires_restart && saved.includes(d.key));
       const details = [
         ...(ignored.length ? [`Not applied (the display does not know them): ${ignored.map(label).join(", ")}`] : []),
         ...(restart.length ? [`Takes effect after an app restart: ${restart.map((d) => d.label || d.key).join(", ")}`] : []),
       ];
-      const name = this._device?.name ?? "the display";
       toast(
         this,
         ignored.length
@@ -382,9 +482,73 @@ export class SeSettingsTab extends LitElement {
         ignored.length ? "warning" : "success",
         details.length ? details : undefined,
       );
-      await this._load();
+      // another display was chosen meanwhile: its own changes must stay
+      if (entryId === this.entryId) await this._load();
     } catch (err) {
       toastError(this, "Saving failed", err);
+    } finally {
+      this._saving = false;
+    }
+  }
+
+  /** Save to every display of the group; one that fails does not stop the others. */
+  private async _saveGroup(edits: Settings): Promise<void> {
+    if (!this._data) return;
+    const { entryId, _groupData: group } = this;
+    const targets = this._targetIds;
+    const labels = new Map(this._data.schema.map((d) => [d.key, d.label || d.key]));
+    // changed before the group was chosen: a value of one display must not reach the others
+    const changes: Settings = {};
+    const locked: string[] = [];
+    for (const [key, value] of Object.entries(edits)) {
+      const reason = groupLock(group, this.devices, this._data, key);
+      if (reason) locked.push(`${labels.get(key) ?? key} not saved: ${reason}`);
+      else changes[key] = value;
+    }
+    if (!Object.keys(changes).length) {
+      toast(this, "Nothing saved", "warning", locked);
+      return;
+    }
+    const ok = await confirmDialog(this, {
+      title: `Change ${plural(targets.length, "display")}?`,
+      text: `${Object.keys(changes).map((key) => labels.get(key) ?? key).join(", ")} will be saved on:`,
+      items: targets.map((id) => deviceName(this.devices, id)),
+      confirmText: "Save",
+    });
+    if (!ok) return;
+    this._saving = true;
+    try {
+      const failed: string[] = [];
+      const notes: string[] = [...locked];
+      await Promise.all(
+        targets.map(async (id) => {
+          const name = deviceName(this.devices, id);
+          const { send, skipped } = id === this.entryId ? { send: changes, skipped: [] } : changesFor(group[id], changes);
+          const ignored = [...skipped];
+          try {
+            if (Object.keys(send).length) ignored.push(...((await this.api.settingsSet(id, send)).ignored ?? []));
+            if (ignored.length) notes.push(`${name}: not applied: ${ignored.map((key) => labels.get(key) ?? key).join(", ")}`);
+          } catch (err) {
+            failed.push(`${name}: ${errorMessage(err)}`);
+          }
+        }),
+      );
+      const restart = this._data?.schema.filter((d) => d.requires_restart && d.key in changes) ?? [];
+      if (restart.length) notes.push(`Takes effect after an app restart: ${restart.map((d) => d.label || d.key).join(", ")}`);
+      const done = targets.length - failed.length;
+      toast(
+        this,
+        failed.length
+          ? `Saved on ${done} of ${plural(targets.length, "display")}`
+          : `Saved ${plural(Object.keys(changes).length, "setting")} on ${plural(done, "display")}`,
+        !done ? "error" : failed.length || notes.length ? "warning" : "success",
+        failed.length || notes.length ? [...failed, ...notes] : undefined,
+      );
+      // another display or group was chosen meanwhile: these changes are not for that one
+      if (entryId !== this.entryId || targets.join() !== this._targetIds.join()) return;
+      await this._load();
+      // what did not reach every display stays an unsaved change so it can be tried again
+      if (failed.length && entryId === this.entryId && this._data) this._edits = { ...changes, ...this._edits };
     } finally {
       this._saving = false;
     }
@@ -406,6 +570,7 @@ export class SeSettingsTab extends LitElement {
     this._keysMode = "all";
     this._keys = new Set();
     if (dialog === "copy") this._targets = [];
+    if (dialog === "group") this._targets = this._others;
     if (dialog === "profile") {
       this._profileName = this._device?.name ? `${this._device.name} profile` : "";
       this._profileDefault = false;
@@ -538,11 +703,19 @@ export class SeSettingsTab extends LitElement {
   }
 
   private async _downloadWakeWord(model: WakeWordModel): Promise<void> {
+    let selected = false;
     await this._runDialogAction(`Downloading ${model.phrase} failed`, async () => {
-      await this.api.wakeWordInstall(this.entryId, model);
-      toast(this, `${model.phrase} downloaded to the display and selected`, "success");
+      const targets = this._targetIds;
+      const results = await Promise.allSettled(targets.map((id) => this.api.wakeWordInstall(id, model)));
+      const failed = results.flatMap((r, i) =>
+        r.status === "rejected" ? [`${deviceName(this.devices, targets[i])}: ${errorMessage(r.reason)}`] : [],
+      );
+      if (failed.length === targets.length) throw new Error(failed.join("; "));
+      selected = true;
+      const where = targets.length > 1 ? plural(targets.length - failed.length, "display") : "the display";
+      toast(this, `${model.phrase} downloaded to ${where} and selected`, failed.length ? "warning" : "success", failed);
     });
-    await this._load();
+    await this._loadKeepingEdits(selected ? [WAKE_MODEL_KEY] : []);
   }
 
   private _wakeWordDialog(busy: boolean): DialogContent {
@@ -625,21 +798,25 @@ export class SeSettingsTab extends LitElement {
       toast(this, "A wake word file is larger than 2 MB", "error");
       return;
     }
+    let selected = false;
     try {
-      const result = (
-        await this.api.command([this.entryId], "voice.wake_word_upload", {
-          name: tflite.name,
-          tflite_b64: await fileBase64(tflite),
-          json_b64: json ? await fileBase64(json) : null,
-          activate: true,
-        })
-      )[this.entryId];
-      if (result?.ok) toast(this, `Wake word ${tflite.name} installed and selected`, "success");
-      else toast(this, "Wake word upload failed", "error", [result?.error ?? "no answer from the display"]);
+      const targets = this._targetIds;
+      const results = await this.api.command(targets, "voice.wake_word_upload", {
+        name: tflite.name,
+        tflite_b64: await fileBase64(tflite),
+        json_b64: json ? await fileBase64(json) : null,
+        activate: true,
+      });
+      const failed = targets
+        .filter((id) => !results[id]?.ok)
+        .map((id) => `${deviceName(this.devices, id)}: ${results[id]?.error ?? "no answer from the display"}`);
+      selected = failed.length < targets.length;
+      if (!failed.length) toast(this, `Wake word ${tflite.name} installed and selected`, "success");
+      else toast(this, "Wake word upload failed", "error", failed);
     } catch (err) {
       toastError(this, "Wake word upload failed", err);
     }
-    await this._load();
+    await this._loadKeepingEdits(selected ? [WAKE_MODEL_KEY] : []);
   };
 
   /** One setting as a list row (headline, supporting text, control at the end) like Backup → Settings. */
@@ -659,18 +836,33 @@ export class SeSettingsTab extends LitElement {
     // only search results are rendered while not visible: they show why instead of a usable control
     const lockReason = !vis.visible
       ? visibilityHint(vis)
-      : (managed ?? (def.read_only && !def.accept ? "Read-only" : ""));
+      : managed ||
+        (def.read_only && !def.accept ? "Read-only" : "") ||
+        (this._others.length && this._data ? groupLock(this._groupData, this.devices, this._data, def.key) : "");
+    const note = this._note(def.key, this._value(def.key));
+    const edited = def.key in this._edits;
     return html`
       <ha-list-item-base class=${vis.visible ? "" : "unavailable"}>
         <span slot="headline">${def.label || def.key}</span>
         <span slot="supporting-text"
-          >${def.description ? html`${def.description}<br />` : nothing}${notes.join(" · ")}${lockReason
+          >${def.description ? html`${def.description}<br />` : nothing}${notes.join(" · ")}${note.text.map(
+            (line) => html`<br /><span class="differs">${line}</span>`,
+          )}${lockReason
             ? html`<br /><span class="lock">${lockReason}</span>`
             : nothing}${invalid
             ? html`<br /><span class="error">Invalid value${range ? ` (${range})` : ""}</span>`
             : nothing}</span
         >
-        <div slot="end" class="end">${this._renderControl(def, !!lockReason)}</div>
+        <div slot="end" class="end">
+          ${lockReason || def.accept || !this._others.length || !(edited || note.differs)
+            ? nothing
+            : edited
+              ? html`<ha-button appearance="plain" size="s" @click=${() => this._dropEdit(def.key)}>Undo</ha-button>`
+              : html`<ha-button appearance="plain" size="s" @click=${() => this._setValue(def.key, this._value(def.key))}
+                  >Use for all</ha-button
+                >`}
+          ${this._renderControl(def, !!lockReason)}
+        </div>
       </ha-list-item-base>
     `;
   }
@@ -678,17 +870,30 @@ export class SeSettingsTab extends LitElement {
   /** A file setting: its name plus upload (to this or every display) and remove. */
   private _renderFile(def: SettingDef, name: string, disabled: boolean) {
     return html`<span class="file-name">${name || "None"}</span>
-      <ha-button appearance="plain" size="s" .disabled=${disabled} @click=${() => this._upload(def)}>Upload…</ha-button>
+      ${def.key === SPEECH_KEY
+        ? html`<ha-button appearance="plain" size="s" .disabled=${disabled} @click=${this._generateSpeech}>Generate…</ha-button>`
+        : html`<ha-button appearance="plain" size="s" .disabled=${disabled} @click=${() => this._upload(def)}>Upload…</ha-button>`}
       ${name
-        ? html`<ha-button appearance="plain" size="s" variant="danger" .disabled=${disabled} @click=${() => this._sendFile(def.key, [this.entryId], null)}
+        ? html`<ha-button appearance="plain" size="s" variant="danger" .disabled=${disabled} @click=${() => this._sendFile(def.key, this._targetIds, null)}
             >Remove</ha-button
           >`
         : nothing}`;
   }
 
+  private _generateSpeech = (): void => {
+    this.renderRoot.querySelector<SeSpeechDialog>("sep-speech-dialog")?.show(this._targetIds);
+  };
+
+  /** The new sound is in use now, so only the other unsaved changes are kept. */
+  private _soundChanged = (): Promise<void> => this._loadKeepingEdits(["voiceThinkingSound", SOUND_KEY]);
+
   private async _upload(def: SettingDef): Promise<void> {
     const file = await pickUpload(this, def);
     if (!file) return;
+    if (this._others.length) {
+      await this._sendFile(def.key, this._targetIds, { name: file.name, data: file.data_b64 });
+      return;
+    }
     const others = this.devices.filter((d) => isLoaded(d) && d.available && d.entry_id !== this.entryId);
     const everywhere =
       others.length > 0 &&
@@ -709,6 +914,20 @@ export class SeSettingsTab extends LitElement {
         name: file?.name ?? "",
         data_b64: file?.data ?? null,
       });
+      // the file was uploaded to be heard, so it is also the chosen sound; apps without a choice ignore it
+      if (file && key === SOUND_FILE_KEY) {
+        await Promise.all(
+          targets
+            .filter((id) => results[id]?.ok)
+            .map(async (id) => {
+              try {
+                await this.api.settingsSet(id, { [SOUND_KEY]: "file" });
+              } catch (err) {
+                results[id] = { ok: false, error: errorMessage(err) };
+              }
+            }),
+        );
+      }
       const failed = Object.entries(results).filter(([, r]) => !r.ok);
       if (failed.length) {
         toast(this, `Failed on ${plural(failed.length, "display")}`, "error", failed.map(([id, r]) => `${deviceName(this.devices, id)}: ${r.error}`));
@@ -718,7 +937,7 @@ export class SeSettingsTab extends LitElement {
     } catch (err) {
       toastError(this, "Upload failed", err);
     }
-    await this._load();
+    await this._loadKeepingEdits(file && key === SOUND_FILE_KEY ? [SOUND_KEY] : []);
   }
 
   private _renderRows(defs: SettingDef[], ev: VisibilityEvaluator) {
@@ -783,6 +1002,9 @@ export class SeSettingsTab extends LitElement {
     if (!loadedCount) return {};
     return {
       items: html`
+        <ha-dropdown-item value="group" .disabled=${off || loadedCount < 2}>
+          <ha-svg-icon slot="icon" .path=${mdiCheckboxMultipleMarkedOutline}></ha-svg-icon>Change several displays
+        </ha-dropdown-item>
         <ha-dropdown-item value="export" .disabled=${off}>
           <ha-svg-icon slot="icon" .path=${mdiDownload}></ha-svg-icon>Export settings
         </ha-dropdown-item>
@@ -794,7 +1016,7 @@ export class SeSettingsTab extends LitElement {
         </ha-dropdown-item>
       `,
       onSelect: (value) => {
-        if (value === "export" || value === "copy" || value === "profile") this._openDialog(value);
+        if (value === "group" || value === "export" || value === "copy" || value === "profile") this._openDialog(value);
       },
       onReload: () => this._reload(),
     };
@@ -806,6 +1028,7 @@ export class SeSettingsTab extends LitElement {
     }
     const device = this._device;
     return html`
+      ${this._renderGroup()}
       ${device && !device.available
         ? html`<ha-alert alert-type="warning" title="${device.name} is offline">
             Changes can only be saved while it is online.
@@ -864,6 +1087,73 @@ export class SeSettingsTab extends LitElement {
           ></sep-key-picker>`
         : nothing}
     `;
+  }
+
+  private _selectGroup(group: string[]): void {
+    fireEvent(this, "se-group-selected", { group });
+  }
+
+  /** Leaving the group could turn a change for all into one for this display, so edits are dropped first. */
+  private async _leaveGroup(): Promise<void> {
+    if (this._dirty && !(await this._confirmDiscard())) return;
+    this._resetEdits();
+    this._selectGroup([]);
+  }
+
+  private _renderGroup() {
+    const others = this._others;
+    if (!others.length) return nothing;
+    const unread = Object.entries(this._groupData).filter(([, d]) => "error" in d) as [string, { error: string }][];
+    return html`<ha-alert alert-type="info" title=${`Changing ${plural(others.length + 1, "display")} together`}>
+        ${this._targetIds.map((id) => deviceName(this.devices, id)).join(", ")}. The values shown are from
+        ${this._device?.name}; only what you change is saved.
+        <ha-button slot="action" appearance="plain" @click=${() => this._openDialog("group")}>Displays</ha-button>
+        <ha-button slot="action" appearance="plain" @click=${this._leaveGroup}>Stop</ha-button>
+      </ha-alert>
+      ${unread.map(
+        ([id, { error }]) => html`<ha-alert alert-type="warning" title=${`${deviceName(this.devices, id)} could not be read`}
+          >${error}</ha-alert
+        >`,
+      )}`;
+  }
+
+  private _groupDialog(): DialogContent {
+    const others = this.devices.filter((d) => isLoaded(d) && d.entry_id !== this.entryId);
+    const schema: HaFormSchema[] = [
+      {
+        name: "targets",
+        selector: {
+          select: {
+            multiple: true,
+            mode: "list",
+            options: others.map((d) => ({ value: d.entry_id, label: `${d.name}${d.available ? "" : " (offline)"}` })),
+          },
+        },
+      },
+    ];
+    return {
+      title: "Change several displays",
+      body: html`<p class="dialog-text">Changes to <b>${this._device?.name}</b> are also saved on the displays selected here.</p>
+        <ha-form
+          .hass=${this.page.hass}
+          .data=${{ targets: this._targets }}
+          .schema=${schema}
+          .computeLabel=${() => "Displays"}
+          @value-changed=${(e: ValueChangedEvent<{ targets?: string[] }>) => {
+            e.stopPropagation();
+            this._targets = e.detail.value.targets ?? [];
+          }}
+        ></ha-form>`,
+      primary: html`<ha-button
+        slot="primaryAction"
+        @click=${() => {
+          this._closeDialog();
+          if (this._targets.length || !this._others.length) this._selectGroup([...this._targets]);
+          else this._leaveGroup();
+        }}
+        >Done</ha-button
+      >`,
+    };
   }
 
   private _exportDialog(busy: boolean): DialogContent {
@@ -993,6 +1283,8 @@ export class SeSettingsTab extends LitElement {
         return this._profileDialog(busy, keysOk);
       case "wakeword":
         return this._wakeWordDialog(busy);
+      case "group":
+        return this._groupDialog();
       default:
         return null;
     }
@@ -1039,7 +1331,7 @@ export class SeSettingsTab extends LitElement {
       slot="fab"
       size="l"
       .loading=${this._saving}
-      ?disabled=${this._saving || this._loading || !this._editCount || this._blockingInvalid.length > 0}
+      ?disabled=${this._saving || this._loading || !this._groupReady || !this._editCount || this._blockingInvalid.length > 0}
       @click=${this._save}
     >
       <ha-svg-icon slot="start" .path=${mdiContentSave}></ha-svg-icon>Save
@@ -1054,6 +1346,7 @@ export class SeSettingsTab extends LitElement {
     return html`
       ${renderPage(this, this.page, content, this._fab(), this._menu())}
       ${this._renderDialog()}
+      <sep-speech-dialog .api=${this.api} .devices=${this.devices} @generated=${this._soundChanged}></sep-speech-dialog>
     `;
   }
 
@@ -1069,6 +1362,9 @@ export class SeSettingsTab extends LitElement {
       }
       .lock {
         font-style: italic;
+      }
+      .differs {
+        color: var(--warning-color);
       }
       .unavailable [slot="headline"] {
         color: var(--disabled-text-color);

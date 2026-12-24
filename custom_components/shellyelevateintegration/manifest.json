@@ -7,7 +7,8 @@
     "frontend",
     "intent",
     "media_source",
-    "panel_custom"
+    "panel_custom",
+    "tts"
   ],
   "codeowners": [
     "@RapierXbox"

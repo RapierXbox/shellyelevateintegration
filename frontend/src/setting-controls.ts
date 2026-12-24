@@ -190,6 +190,12 @@ export const settingRowStyles = css`
       min-width: 160px;
       width: 160px;
     }
+    /* buttons go below the control instead of squeezing the name */
+    .end {
+      flex-wrap: wrap-reverse;
+      justify-content: flex-end;
+      max-width: 200px;
+    }
   }
   .unit {
     color: var(--secondary-text-color);

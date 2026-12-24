@@ -669,6 +669,21 @@
     "apk_checksum_mismatch": {
       "message": "Die Prüfsumme der APK-Datei passt nicht."
     },
+    "thinking_no_tts": {
+      "message": "Home Assistant hat keine Sprachausgabe. Richte zuerst eine ein."
+    },
+    "thinking_no_phrases": {
+      "message": "Gib mindestens einen Satz ein"
+    },
+    "thinking_tts_failed": {
+      "message": "Die Stimme konnte die Sätze nicht sprechen: {error}"
+    },
+    "thinking_too_large": {
+      "message": "Die Clips sind größer als 512 KB. Nimm kürzere Sätze."
+    },
+    "thinking_unsupported": {
+      "message": "Die App auf {device} ist zu alt für gesprochene Denkgeräusche. Aktualisiere sie zuerst."
+    },
     "wake_word_list_failed": {
       "message": "Die Liste der Aktivierungswörter konnte nicht von GitHub abgerufen werden: {error}"
     },

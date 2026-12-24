@@ -26,6 +26,8 @@ export interface ConfirmDetail extends ConfirmOptions {
 export interface OpenTabDetail {
   tab: TabId;
   entryId?: string;
+  /** Settings tab: further displays that are changed together with `entryId`. */
+  group?: string[];
 }
 
 /** Events handled by the root panel (all bubble and are composed). */
@@ -37,6 +39,8 @@ declare global {
     "se-revert": CustomEvent<RevertTarget>;
     "se-upgrade": CustomEvent<UpgradeTarget>;
     "se-entry-selected": CustomEvent<{ entryId: string }>;
+    /** Displays changed together with the selected one (empty: only that one). */
+    "se-group-selected": CustomEvent<{ group: string[] }>;
     /** Unsaved changes of the Settings tab, null when there are none. */
     "se-unsaved": CustomEvent<{ count: number; name: string } | null>;
   }
@@ -103,8 +107,8 @@ export const toast = (el: HTMLElement, message: string, level: ToastLevel = "inf
 export const toastError = (el: HTMLElement, prefix: string, err: unknown): void =>
   toast(el, prefix ? `${prefix}: ${errorMessage(err)}` : errorMessage(err), "error");
 
-export const openTab = (el: HTMLElement, tab: TabId, entryId?: string): void =>
-  fireEvent<OpenTabDetail>(el, "se-open-tab", { tab, entryId });
+export const openTab = (el: HTMLElement, tab: TabId, entryId?: string, group?: string[]): void =>
+  fireEvent<OpenTabDetail>(el, "se-open-tab", { tab, entryId, group });
 
 export const refreshDevices = (el: HTMLElement): void => fireEvent(el, "se-refresh-devices");
 

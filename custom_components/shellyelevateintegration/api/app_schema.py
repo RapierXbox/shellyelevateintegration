@@ -32,6 +32,7 @@ _VOICE = _eq("haVoiceEnabled", True)
 _WAKE = _eq("voiceWakeEnabled", True)
 _SPEAKER = _eq("speakerIdEnabled", True)
 _THINKING = _eq("voiceThinkingSound", True)
+_NOT_SPEECH = {"key": "voiceThinkingSoundSource", "ne": "speech"}
 _OFFSET = [_eq("dynamicTempOffsetEnabled", True)]
 _TEMPERATURE = [_cap("temperature")]
 
@@ -136,9 +137,25 @@ APP_RULES: list[dict[str, Any]] = [
     _r("voiceScoreBarEnabled", "bool", False, visible_if=[_VOICE, _WAKE]),
     _r("voiceWakeExperimentalModels", "bool", False, visible_if=[_VOICE, _WAKE]),
     _r("voiceThinkingSound", "bool", False, visible_if=[_VOICE]),
-    _r("voiceThinkingSoundFile", "string", "", visible_if=[_VOICE, _THINKING], read_only=True, accept="audio/*"),
+    _r("voiceThinkingSoundSource", "enum", "bubbles", visible_if=[_VOICE, _THINKING]),
+    _r(
+        "voiceThinkingSoundFile",
+        "string",
+        "",
+        visible_if=[_VOICE, _THINKING, _eq("voiceThinkingSoundSource", "file")],
+        read_only=True,
+        accept="audio/*",
+    ),
+    _r(
+        "voiceThinkingSpeechFile",
+        "string",
+        "",
+        visible_if=[_VOICE, _THINKING, _eq("voiceThinkingSoundSource", "speech")],
+        read_only=True,
+        accept="application/zip,.zip",
+    ),
     _r("voiceThinkingSoundLoop", "bool", True, visible_if=[_VOICE, _THINKING]),
-    _r("voiceThinkingSoundPitch", "int", 10, visible_if=[_VOICE, _THINKING]),
+    _r("voiceThinkingSoundPitch", "int", 10, visible_if=[_VOICE, _THINKING, _NOT_SPEECH]),
     _r("speakerIdEnabled", "bool", False, visible_if=[_VOICE]),
     _r("speakerIdModel", "enum", "b2", visible_if=[_VOICE, _SPEAKER]),
     _r("speakerIdStrictness", "int", 50, visible_if=[_VOICE, _SPEAKER]),

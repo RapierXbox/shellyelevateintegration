@@ -67,6 +67,7 @@ class ShellyElevatePanel extends LitElement {
     _devicesError: { state: true },
     _loadingDevices: { state: true },
     _entryId: { state: true },
+    _group: { state: true },
     _confirm: { state: true },
     _confirmOpen: { state: true },
     _ready: { state: true },
@@ -84,6 +85,8 @@ class ShellyElevatePanel extends LitElement {
   declare _loadingDevices: boolean;
   /** Display selected in Settings/Backups (shared so switching tabs keeps it). */
   declare _entryId: string;
+  /** Further displays the Settings tab changes together with `_entryId`. */
+  declare _group: string[];
   declare _confirm: ConfirmDetail | null;
   declare _confirmOpen: boolean;
   declare _ready: boolean;
@@ -107,6 +110,7 @@ class ShellyElevatePanel extends LitElement {
     this._devicesError = "";
     this._loadingDevices = false;
     this._entryId = "";
+    this._group = [];
     this._confirm = null;
     this._confirmOpen = false;
     this._ready = false;
@@ -130,13 +134,20 @@ class ShellyElevatePanel extends LitElement {
     });
     this.addEventListener("se-refresh-devices", () => this._loadDevices());
     this.addEventListener("se-open-tab", async (ev) => {
-      const { tab, entryId } = ev.detail;
+      const { tab, entryId, group } = ev.detail;
       if (tab !== this._tab && !(await this._confirmLeave())) return;
-      if (entryId) this._entryId = entryId;
+      if (entryId) {
+        this._entryId = entryId;
+        this._group = group ?? [];
+      }
       this._setTab(tab);
     });
     this.addEventListener("se-entry-selected", (ev) => {
       this._entryId = ev.detail.entryId;
+      this._group = [];
+    });
+    this.addEventListener("se-group-selected", (ev) => {
+      this._group = ev.detail.group;
     });
     this.addEventListener("se-unsaved", (ev) => {
       this._unsaved = ev.detail;
@@ -292,6 +303,7 @@ class ShellyElevatePanel extends LitElement {
           .api=${this._api}
           .devices=${this._devices}
           .entryId=${this._entryId}
+          .group=${this._group}
           ?narrow=${this.narrow}
         ></sep-settings-tab>`;
       case "speakers":

@@ -288,7 +288,10 @@ export class SeDisplaysTab extends LitElement {
     const value = ev.detail.item.value;
     const action = ACTIONS.find((a) => a.action === value);
     if (action) this._run(action);
-    else if (value === "profile") this._applyProfile();
+    else if (value === "settings") {
+      const [first, ...group] = this._selected;
+      if (first) openTab(this, "settings", first, group);
+    } else if (value === "profile") this._applyProfile();
     else if (value === "login") this._login(true);
     else if (value === "logout") this._login(false);
   }
@@ -432,7 +435,10 @@ export class SeDisplaysTab extends LitElement {
         <ha-svg-icon slot="icon" .path=${a.icon}></ha-svg-icon>${a.label}
       </ha-dropdown-item>`,
     );
-    const profile = html`<ha-dropdown-item value="profile">
+    const profile = html`<ha-dropdown-item value="settings">
+        <ha-svg-icon slot="icon" .path=${mdiTune}></ha-svg-icon>Change settings…
+      </ha-dropdown-item>
+      <ha-dropdown-item value="profile">
       <ha-svg-icon slot="icon" .path=${mdiCogs}></ha-svg-icon>Apply profile…
     </ha-dropdown-item>`;
     const login = html`<ha-dropdown-item value="login">

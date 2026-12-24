@@ -145,6 +145,25 @@ export interface SettingsGetResult {
   legacy?: boolean;
 }
 
+/** What the dialog for spoken thinking sounds starts with: the voice of the display and phrases per language. */
+export interface SpeechDefaults {
+  engine_id: string | null;
+  language: string;
+  voice: string | null;
+  phrases: Record<string, string[]>;
+  max_phrases: number;
+}
+
+export interface SpeechResult {
+  results: Record<string, CommandResult>;
+  /** clips on the displays */
+  count: number;
+  /** clips left out because the file would be too large */
+  skipped: number;
+  /** phrases the voice could not say */
+  failed: string[];
+}
+
 export interface SettingsSetResult {
   settings: Settings;
   /** Keys the display does not know: nothing was written for them. */
@@ -533,6 +552,30 @@ export class ElevateApi {
     return (
       await this.ws<{ id: string }>("wake_words/install", { entry_id: entryId, source: model.source, path: model.path })
     ).id;
+  }
+
+  // spoken thinking sounds
+  speechDefaults(entryId: string): Promise<SpeechDefaults> {
+    return this.ws("thinking/defaults", { entry_id: entryId });
+  }
+
+  speechGenerate(params: {
+    entry_ids: string[];
+    engine_id: string;
+    language: string | null;
+    voice: string | null;
+    phrases: string[];
+  }): Promise<SpeechResult> {
+    return this.ws("thinking/generate", params);
+  }
+
+  /** Languages of a text-to-speech engine. */
+  async ttsLanguages(engineId: string): Promise<string[]> {
+    const { provider } = await this.hass.callWS<{ provider: { supported_languages?: string[] } }>({
+      type: "tts/engine/get",
+      engine_id: engineId,
+    });
+    return provider.supported_languages ?? [];
   }
 
   // speakers (the speaker.* commands of a display run through `command`)

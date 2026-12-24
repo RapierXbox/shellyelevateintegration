@@ -264,9 +264,10 @@ async def test_profile_files(hass: HomeAssistant, init_integration: MockConfigEn
     assert dry["results"][entry_id] == [
         {"key": "voiceThinkingSound", "current": False, "new": True},
         {"key": key, "current": "", "new": "hmm.mp3"},
+        {"key": "voiceThinkingSoundSource", "current": "bubbles", "new": "file"},
     ]
     assert (await ws("profiles/apply", profile_id=profile_id, entry_ids=[entry_id]))["success"]
-    assert display.writes == [{"voiceThinkingSound": True}]
+    assert display.writes == [{"voiceThinkingSound": True, "voiceThinkingSoundSource": "file"}]
     assert ("settings.file", {"key": key, "name": "hmm.mp3", "data_b64": sound}) in display.commands
 
     # saved from a display the profile takes the file along
