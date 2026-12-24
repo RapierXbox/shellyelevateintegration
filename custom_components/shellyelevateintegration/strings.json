@@ -726,6 +726,9 @@
     "watcher_failed": {
       "message": "The watcher did not start on the display. Nothing was started."
     },
+    "forge_missed": {
+      "message": "The display did not grant root in time on the direct-root path. The stock Shelly app was shown again and nothing was installed. Reboot the display and try again."
+    },
     "swap_missed": {
       "message": "The stock app did not check the firmware in time. Both files were removed, nothing was installed. The stock update check still waits, so the next system install is refused until the display has restarted: reboot the display and try again right after it has started."
     },

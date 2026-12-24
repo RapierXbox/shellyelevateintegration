@@ -30,7 +30,7 @@
   "requirements": [
     "adb-shell[async]>=0.4.4"
   ],
-  "version": "0.1.26",
+  "version": "0.1.27",
   "zeroconf": [
     "_shellyelevate._tcp.local.",
     {

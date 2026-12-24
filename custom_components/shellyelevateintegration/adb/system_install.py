@@ -49,6 +49,10 @@ FIRMWARE_MAX_BYTES = 1024 * 1024 * 1024
 STOCK_START_TIMEOUT = 15
 ARM_TIMEOUT = 15
 SWAP_TIMEOUT = 120
+PROBE_TIMEOUT = 10
+"""the dd self-test for the new primary path should land in a second or two."""
+FORGE_TIMEOUT = 120
+"""how long to forge the whole-file gate and wait for the payload to be sourced as root."""
 ROOT_TIMEOUT = 60
 PAYLOAD_TIMEOUT = 300
 STOCK_EXIT_TIMEOUT = 20
@@ -70,6 +74,7 @@ SAFE_FALLBACK = frozenset(
         "stock_not_running",
         "watcher_failed",
         "swap_missed",
+        "forge_missed",
     }
 )
 
@@ -273,6 +278,8 @@ class SystemInstaller:
         self.adb = adb
         self._progress = progress
         self._phase: Phase = "idle"
+        self._forging = False
+        """the active delivery is the new forge, not the old watcher race (picks the right disarm)."""
 
     def _step(self, step: str, status: str, **data: Any) -> None:
         if self._progress:
@@ -456,14 +463,21 @@ class SystemInstaller:
             # releases before device owner support: the app still goes in as root, without the owner swap
             self._step("owner", "failed", error="this app version cannot be the device owner yet")
             device_owner = False
-        info = await self._firmware_check(route, allow_firmware_update, firmware_version)
-        firmware = await self._firmware_download(info, route, allow_firmware_update)
-        try:
-            manifest = system.payload_manifest(firmware.manifest, route)
-            payload = system.build_payload(manifest, "install", device_owner=device_owner, adb_key=self.adb.public_key)
-            payload_log = await self._race(payload, firmware, apk=apk)
-        finally:
-            await async_remove_firmware(self.hass, firmware.path)
+        if route.forge and await self._probe_forge():
+            # the new primary path: a local-root forge that needs NO genuine signed firmware zip
+            payload_log = await self._forge(route, apk, device_owner=device_owner)
+        else:
+            # fallback: the old watcher race, which still needs a genuine signed firmware zip
+            info = await self._firmware_check(route, allow_firmware_update, firmware_version)
+            firmware = await self._firmware_download(info, route, allow_firmware_update)
+            try:
+                manifest = system.payload_manifest(firmware.manifest, route)
+                payload = system.build_payload(
+                    manifest, "install", device_owner=device_owner, adb_key=self.adb.public_key
+                )
+                payload_log = await self._race(payload, firmware, apk=apk)
+            finally:
+                await async_remove_firmware(self.hass, firmware.path)
         if system.PAYLOAD_INSTALLED not in payload_log:
             self._step("root_install", "failed", error=_tail(payload_log))
             raise _error("payload_install_failed", log=_tail(payload_log))
@@ -498,11 +512,60 @@ class SystemInstaller:
         return SystemResult("gen2", device_owner=is_owner)
 
     async def _race(self, payload: bytes, official: Firmware, *, apk: bytes | None) -> str:
-        """Win the race and let the payload run as root; returns its log. Never reboots."""
+        """Win the watcher race and let the payload run as root; returns its log. Never reboots."""
         self._phase = "idle"
         task = asyncio.ensure_future(
             self.adb.async_session(lambda d: self._race_session(d, payload, official.path, apk), auth_timeout=30)
         )
+        return await self._see_delivery(task)
+
+    async def _probe_forge(self) -> bool:
+        """Confirm PRIMITIVE 1 (the root dd) actually lands on this display with a quick self-test.
+
+        getenforce and the flash_img factory service are read at route time; this proves the primitive
+        on models not tested yet (like the XL), so the new primary path is only taken when it is safe.
+        Nothing on the display is changed for good: a temp file is written and the props are cleared.
+        """
+        token = f"se_probe_{secrets.token_hex(6)}"
+        self._step("probe", "running", command=system.forge_selftest_setup(token))
+
+        async def _run(device: AdbDevice) -> bool:
+            await _sh(device, system.forge_selftest_setup(token))
+            landed = await _poll(lambda: _contains(_sh(device, system.FORGE_SELFTEST_READ), token), PROBE_TIMEOUT)
+            await _sh(device, system.FORGE_SELFTEST_CLEAN)
+            return bool(landed)
+
+        try:
+            ok = await self.adb.async_session(_run, auth_timeout=30)
+        except AdbError:
+            ok = False
+        if ok:
+            self._step("probe", "done")
+        else:
+            self._step("probe", "failed", error="the flash_img root dd did not land, using the firmware route")
+        return ok
+
+    async def _forge(self, route: system.Route, apk: bytes, *, device_owner: bool) -> str:
+        """New primary path: forge the signature gates and let the payload run as root. Never reboots.
+
+        reuses the same root payload as the old method (build_payload / payload_script); only the
+        delivery differs and no genuine signed firmware zip is needed. undoable until the payload runs
+        as root, like the old method.
+        """
+        manifest = system.forge_manifest(route)
+        payload = system.build_payload(manifest, "install", device_owner=device_owner, adb_key=self.adb.public_key)
+        self._phase = "idle"
+        self._forging = True
+        try:
+            task = asyncio.ensure_future(
+                self.adb.async_session(lambda d: self._forge_session(d, payload, apk), auth_timeout=30)
+            )
+            return await self._see_delivery(task)
+        finally:
+            self._forging = False
+
+    async def _see_delivery(self, task: asyncio.Future[str]) -> str:
+        """Wait for the race or forge, cleaning up the display on an error or a cancel (see _see_through)."""
         try:
             return await self._see_through(task)
         except AdbError as err:
@@ -550,8 +613,10 @@ class SystemInstaller:
     async def _remove_pushed(self) -> None:
         """A run that failed while pushing: no hundreds of MB left in /data/local/tmp."""
 
+        cleanup = system.FORGE_CLEANUP if self._forging else system.CLEANUP
+
         async def _run(device: AdbDevice) -> None:
-            await _sh(device, system.CLEANUP)
+            await _sh(device, cleanup)
 
         with contextlib.suppress(Exception):
             await _uncancellable(self.adb.async_session(_run, auth_timeout=10))
@@ -681,6 +746,101 @@ class SystemInstaller:
         self._phase = "idle"
         return payload_log
 
+    async def _forge_session(self, device: AdbDevice, payload: bytes, apk: bytes | None) -> str:
+        if await _sh(device, system.STOCK_SCRIPT_RUNNING):
+            # an earlier run of ours may still be forging or installing as root
+            earlier = await _sh(device, system.READ_PAYLOAD)
+            if (system.PAYLOAD_ROOT in earlier and system.PAYLOAD_DONE not in earlier) or await _sh(
+                device, system.FORGE_RUNNING
+            ):
+                raise _error("payload_running")
+            raise _error("stock_update_busy")
+        await _sh(device, system.STOP_FORGE)
+        await _sh(device, system.CLEAN_LOGS)
+
+        files: list[tuple[bytes, str, int]] = [
+            (payload, system.PAYLOAD_ZIP, len(payload)),
+            (system.forge_loop_script(), system.FORGE_SH, 0),
+        ]
+        if apk is not None:
+            files.insert(0, (apk, system.PAYLOAD_APK, len(apk)))
+        total = sum(size for _, _, size in files)
+        self._step("push", "running", bytes=total, command=" ".join(f"push {path}" for _, path, _ in files))
+        self._phase = "pushing"
+        for data, path, _ in files:
+            await device.push(_stream(data), path, transport_timeout_s=120, read_timeout_s=PUSH_TIMEOUT)
+        self._step("push", "done")
+
+        # pm hide so the real verifier cannot write "0" and race the forge; reversible with pm unhide.
+        # from here on an abort has to clean up the display (unhide, clear the trigger and the props).
+        self._step("arm", "running", command=system.HIDE_STOCK)
+        await _sh(device, system.HIDE_STOCK)
+        self._phase = "armed"
+        # PRIMITIVE 1: root-dd the payload zip into the root-only ota dir the stock updater reads
+        await _sh(device, system.DELIVER_PAYLOAD)
+        self._step("arm", "done")
+
+        # PRIMITIVE 2: trigger the stock root updater and forge the whole-file gate until the payload
+        # is sourced as root. the trigger is cleared first so setting it is always a change for init.
+        self._step("swap", "running", command=system.FORGE_TRIGGER)
+        await _sh(device, system.CLEAR_ARRIVED)
+        await _sh(device, system.START_FORGE)
+        await _sh(device, system.FORGE_TRIGGER)
+        rooted: bool | None = bool(
+            await _poll(lambda: _contains(_sh(device, system.READ_PAYLOAD), system.PAYLOAD_ROOT), FORGE_TIMEOUT)
+        )
+        if not rooted:
+            rooted = await self._forge_disarm(device)
+        if rooted is None:
+            self._step("swap", "failed", error="lost the display while forging")
+            raise _error("swap_unknown")
+        if not rooted:
+            self._phase = "idle"
+            stock_log = await _sh(device, system.STOCK_LOG)
+            self._step("swap", "failed", error=_tail(stock_log))
+            if system.STOCK_REFUSED.search(stock_log):
+                raise _error("stock_refused")
+            raise _error("forge_missed")
+        self._phase = "rooted"
+        self._step("swap", "done")
+
+        # root is confirmed, so our script is the one running: stop forging and let it finish
+        self._step("root_install", "running", command=system.READ_PAYLOAD)
+        await _sh(device, system.STOP_FORGE)
+        payload_log = await _poll(
+            lambda: _contains(_sh(device, system.READ_PAYLOAD), system.PAYLOAD_DONE), PAYLOAD_TIMEOUT, interval=2
+        ) or await _sh(device, system.READ_PAYLOAD)
+        if system.PAYLOAD_DONE not in payload_log:
+            self._step("root_install", "failed", error=_tail(payload_log))
+            raise _error("payload_timeout")
+        self._step("root_install", "done", output=_tail(payload_log, 1500))
+        # the stock script removes the root-only ota zip and clears the trigger on its way out
+        await _poll(lambda: _empty(_sh(device, system.STOCK_SCRIPT_RUNNING)), STOCK_EXIT_TIMEOUT)
+        await _sh(device, system.FORGE_CLEANUP)
+        self._phase = "idle"
+        return payload_log
+
+    async def _forge_disarm(self, device: AdbDevice) -> bool | None:
+        """True when the payload runs as root, False when the display is clean again, None when unknown."""
+        try:
+            await _sh(device, system.STOP_FORGE)
+            if system.PAYLOAD_ROOT in await _sh(device, system.READ_PAYLOAD):
+                return True
+            # unhide the stock app and clear the trigger and props so nothing sources our zip
+            await _sh(device, system.FORGE_DISARM)
+            clean = await _sh(device, system.FORGE_DISARM_CHECK)
+            busy = await _sh(device, system.STOCK_SCRIPT_RUNNING)
+        except Exception:  # adb_shell raises many exception types
+            _LOGGER.debug("Disarming the forge on %s failed", self.adb.host, exc_info=True)
+            return None
+        if clean.strip() == "" and not busy:
+            self._phase = "idle"
+            # nothing was sourced: the temp files and the stock hide can go too
+            with contextlib.suppress(Exception):
+                await _sh(device, system.FORGE_CLEANUP)
+            return False
+        return None
+
     async def _disarm(self, device: AdbDevice) -> bool | None:
         """True when the swap happened, False when the display is clean again, None when unknown."""
         try:
@@ -704,8 +864,9 @@ class SystemInstaller:
         return None
 
     async def _disarm_in_new_session(self) -> bool | None:
+        disarm = self._forge_disarm if self._forging else self._disarm
         try:
-            swapped = await self.adb.async_session(self._disarm, auth_timeout=10)
+            swapped = await self.adb.async_session(disarm, auth_timeout=10)
         except AdbError:
             swapped = None
         if swapped is not False:

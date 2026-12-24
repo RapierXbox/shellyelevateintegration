@@ -53,6 +53,27 @@ POLICY_FILE = "/data/system/device_policies.xml"
 OWNER_FILES = (*SWAP_FILES, POLICY_FILE, "/data/system/users/0/device_policies.xml")
 """everything an older run may have locked. the restore unlocks all of them"""
 
+# the new primary gen2 delivery (verified local-root forge). the rockchip flash_img factory service
+# and the properties it reads, plus the paths the stock updater path reads. details and the HARDWARE
+# VERIFIED status are at the "gen2 primary" section further down.
+FLASH_IMG_SH = "/vendor/bin/flash_img.sh"
+FLASH_IMG_RC = "/vendor/etc/init/hw/init.rk30board.rc"
+FLASH_IF_PROP = "vendor.flash_if_path"
+FLASH_OF_PROP = "vendor.flash_of_path"
+UPDATE_ARRIVED_PROP = "cloud.shelly.update_arrived"
+OTA_UPDATE_ZIP = "/data/ota_package/update.zip"
+"""system:cache 0770 so shell cannot write it: PRIMITIVE 1 (root dd) puts the payload zip there.
+the fixed path fits both the 2.8.x fixed SRC_ZIP script and the 2.6.0 realpath $1 script."""
+VERIFIED_FILE = "/cache/.update_verified"
+"""the whole-file gate waits for this and requires it to equal "1"; the forge writes "1" to it."""
+FORGE_ONE = f"{TMP}/se_one"
+FORGE_SELFTEST_SRC = f"{TMP}/se_probe_src"
+FORGE_SELFTEST_DST = f"{TMP}/se_probe_dst"
+FORGE_SH = f"{TMP}/se_forge.sh"
+FORGE_OUT = f"{TMP}/se_forge.out"
+FORGE_ITERATIONS = 12
+"""the stock script waits a few seconds for /cache/.update_verified; forge it about once a second."""
+
 Method = Literal["gen1", "gen2"]
 
 _STOCK_LINE = "'^package:" + STOCK_PACKAGE.replace(".", "\\.") + "$'"
@@ -70,6 +91,10 @@ ROUTE_CHECK = (
     f" echo app=$(pm path {APP_PACKAGE} | head -n 1);"
     f" echo priv_app=$(ls -d {PRIV_APP_DIR} 2>/dev/null);"
     f" echo owner=$(dumpsys device_policy 2>/dev/null | grep -A 3 'Device Owner' | grep -c '{{{APP_PACKAGE}/');"
+    " echo selinux=$(getenforce 2>/dev/null);"
+    f" echo flash_img=$(ls {FLASH_IMG_SH} 2>/dev/null);"
+    f" echo flash_img_if=$(grep -c {FLASH_IF_PROP} {FLASH_IMG_SH} 2>/dev/null);"
+    f" echo flash_img_service=$(grep -c 'service flash_img' {FLASH_IMG_RC} 2>/dev/null);"
     " echo home=$(cmd package resolve-activity --brief -a android.intent.action.MAIN"
     " -c android.intent.category.HOME 2>/dev/null | tail -n 1)"
 )
@@ -101,6 +126,19 @@ class Route:
     """ShellyElevate is the device owner."""
     home: str | None = None
     """The default home activity (package/activity), None when Android would ask."""
+    selinux_permissive: bool = False
+    """getenforce is Permissive, so a denied shell setprop/ctl.start is logged but allowed."""
+    flash_img: bool = False
+    """the rockchip flash_img factory service is there (PRIMITIVE 1, a root dd driven from shell)."""
+
+    @property
+    def forge(self) -> bool:
+        """The read-only preconditions for the new primary gen2 delivery hold.
+
+        a dd self-test at install still confirms the primitive actually lands (safe on models not
+        tested yet, like the XL): see SystemInstaller._probe_forge.
+        """
+        return self.method == "gen2" and self.selinux_permissive and self.flash_img
 
     @property
     def other_home(self) -> bool:
@@ -129,6 +167,9 @@ class Route:
             "app_installed": self.app_installed,
             "priv_app": self.priv_app,
             "device_owner": self.device_owner,
+            "forge": self.forge,
+            "selinux_permissive": self.selinux_permissive,
+            "flash_img": self.flash_img,
         }
 
 
@@ -152,6 +193,12 @@ def parse_route(output: str) -> Route:
         priv_app=bool(values.get("priv_app")) or values.get("app", "").startswith("package:/system/"),
         device_owner=owner.isdigit() and int(owner) > 0,
         home=values.get("home") or None,
+        selinux_permissive=values.get("selinux", "").strip().lower() == "permissive",
+        flash_img=(
+            bool(values.get("flash_img"))
+            and values.get("flash_img_if", "0") not in ("0", "")
+            and values.get("flash_img_service", "0") not in ("0", "")
+        ),
     )
 
 
@@ -494,6 +541,127 @@ SET_ACTIVE_ADMIN = f"dpm set-active-admin --user 0 {ADMIN}"
 ADMIN_REMOVE_FAILED = "could not remove the active admin record"
 
 
+# -------------------------------------------- gen2 primary: verified local-root forge (no firmware)
+#
+# The OLD gen2 method above gets root by racing the stock updater with a logcat watcher that swaps
+# our payload over a genuine signed zip after "Verification result: 1" (TOCTOU). On current firmware
+# (2.8.x) the ODM check_stargate_update.sh copies the zip to a root-only dir BEFORE it verifies and
+# reads a fixed path, so the swap is impossible and the install fails (issues #136 app, #16
+# integration). The OLD method still works on old firmware, so it stays as the fallback (_race).
+# This is the new PRIMARY path; both end in the SAME root payload above, only the delivery differs,
+# and this one needs NO genuine signed firmware zip.
+#
+# Target: modern Rockchip (rk3326) Gen2 Wall Displays, Android 11 'user' build, no 'adb root'.
+# Two read-only facts make them exploitable with local adb. HARDWARE VERIFIED on X2i (Jenna) and
+# X1i (Cally) 2026-12-14, maintainer-owned, local adb only:
+#   - SELinux is PERMISSIVE: a denied shell setprop/ctl.start is logged but ALLOWED.
+#   - PRIMITIVE 1 (arbitrary root file copy): init.rk30board.rc defines a disabled oneshot
+#     'service flash_img /vendor/bin/flash_img.sh' (user root) whose body is
+#     'dd if=$(getprop vendor.flash_if_path) of=$(getprop vendor.flash_of_path)'. Both paths are
+#     shell-settable props and 'setprop ctl.start flash_img' re-runs the oneshot, so shell drives a
+#     root dd. To read the result back as shell, pre-create the destination shell-owned 0666: dd
+#     writes the bytes without changing ownership.
+#   - PRIMITIVE 2 (root command exec): 'setprop cloud.shelly.update_arrived <zip>' makes init run
+#     check_stargate_update.sh as root (an init exec, NOT usermodehelper, which is dead here). It
+#     sources META-INF/com/google/android/updater-script from the zip as root (uid 0, full caps) past
+#     two signature gates, both bypassed: gate A (cert) passes because our zip OMITS
+#     META-INF/com/android/otacert so the compared value is empty; gate B (whole-file) rm's
+#     /cache/.update_verified then waits for it and requires "1" -> forge it with PRIMITIVE 1 after
+#     the rm. 'pm hide cloud.shelly.stargate' first stops the real verifier writing "0" (reversible
+#     with 'pm unhide', done in cleanup), so the forge is deterministic.
+#
+# VALIDATION: PRIMITIVE 1 (root dd) and PRIMITIVE 2 (root command exec via the forge) are
+# HARDWARE-VERIFIED on X2i. The owner-swap + chattr + reboot-survival payload is REUSED unchanged
+# from the old method (build_payload / payload_script) and was NOT re-verified through this delivery
+# path: it still needs a hardware test. On the XL (Blake) the same ODM updater shows in its logs
+# (#136/#130) so PRIMITIVE 2 almost certainly works; PRIMITIVE 1 is the only unknown, hence the
+# probe + fallback to _race keeps it safe there.
+
+
+def flash_dd_command(src: str, dst: str) -> str:
+    """PRIMITIVE 1: copy src to dst as root through the rockchip flash_img factory service.
+
+    setprop is allowed (permissive) and 'setprop ctl.start flash_img' re-runs the disabled oneshot,
+    whose dd runs as root. the caller waits for the copy to land (it is asynchronous).
+    """
+    return f"setprop {FLASH_IF_PROP} {src}; setprop {FLASH_OF_PROP} {dst}; setprop ctl.start flash_img"
+
+
+FORGE_CLEAR_PROPS = f"setprop {FLASH_IF_PROP} ''; setprop {FLASH_OF_PROP} ''"
+
+
+def forge_selftest_setup(token: str) -> str:
+    """Write a known token to a shell file, pre-create a shell-owned 0666 destination, then root-dd.
+
+    dd keeps the destination's shell ownership (it only writes the bytes), so shell reads the result
+    back: PRIMITIVE 1 is proven without changing anything on the display for good (a quick self-test).
+    """
+    return (
+        f"printf %s {token} > {FORGE_SELFTEST_SRC}; : > {FORGE_SELFTEST_DST}; chmod 666 {FORGE_SELFTEST_DST}; "
+        + flash_dd_command(FORGE_SELFTEST_SRC, FORGE_SELFTEST_DST)
+    )
+
+
+FORGE_SELFTEST_READ = f"cat {FORGE_SELFTEST_DST} 2>/dev/null"
+FORGE_SELFTEST_CLEAN = f"{FORGE_CLEAR_PROPS}; rm -f {FORGE_SELFTEST_SRC} {FORGE_SELFTEST_DST}; true"
+
+HIDE_STOCK = f"pm hide {STOCK_PACKAGE}"
+"""shell can hide the stock app so its real verifier cannot write "0" and race the forge; reversible."""
+UNHIDE_STOCK = f"pm unhide {STOCK_PACKAGE}"
+DELIVER_PAYLOAD = flash_dd_command(PAYLOAD_ZIP, OTA_UPDATE_ZIP)
+"""root-dd the pushed payload zip into the root-only ota dir the stock updater reads."""
+CLEAR_ARRIVED = f"setprop {UPDATE_ARRIVED_PROP} ''"
+FORGE_TRIGGER = f"setprop {UPDATE_ARRIVED_PROP} {OTA_UPDATE_ZIP}"
+"""the init exec that runs check_stargate_update.sh as root (PRIMITIVE 2). cleared first so it changes."""
+
+# the forge loop runs detached (same reason as the watcher: the python adb client closes the shell
+# stream). it keeps writing "1" to /cache/.update_verified with PRIMITIVE 1 until the payload is root.
+FORGE_LOOP = """#!/system/bin/sh
+i=0
+while [ $i -lt COUNT ]; do
+  setprop FLASHIF ONEFILE
+  setprop FLASHOF VERIFIED
+  setprop ctl.start flash_img
+  grep -q ROOTMARK PAYLOADLOG 2>/dev/null && break
+  sleep 1
+  i=$((i + 1))
+done
+"""
+
+
+def forge_loop_script() -> bytes:
+    """The detached loop that forges the whole-file gate until the payload runs as root."""
+    return (
+        FORGE_LOOP.replace("COUNT", str(FORGE_ITERATIONS))
+        .replace("FLASHIF", FLASH_IF_PROP)
+        .replace("FLASHOF", FLASH_OF_PROP)
+        .replace("ONEFILE", FORGE_ONE)
+        .replace("VERIFIED", VERIFIED_FILE)
+        .replace("ROOTMARK", PAYLOAD_ROOT)
+        .replace("PAYLOADLOG", PAYLOAD_LOG)
+    ).encode()
+
+
+START_FORGE = (
+    f"printf 1 > {FORGE_ONE}; chmod 755 {FORGE_SH};"
+    f" setsid /system/bin/sh -c '{FORGE_SH}' >{FORGE_OUT} 2>&1 </dev/null & sleep 1"
+)
+"""detach the forge loop so it outlives the adb shell (see START_WATCHER for why)."""
+STOP_FORGE = "pkill -f 'se_forge[.]sh' 2>/dev/null; true"
+FORGE_RUNNING = "pgrep -f 'se_forge[.]sh'"
+FORGE_DISARM = f"{STOP_FORGE}; {CLEAR_ARRIVED}; {FORGE_CLEAR_PROPS}; {UNHIDE_STOCK}; true"
+"""undo everything before the payload runs as root: stop the loop, clear the trigger and props, unhide."""
+FORGE_DISARM_CHECK = f"getprop {UPDATE_ARRIVED_PROP}; getprop {FLASH_IF_PROP}; getprop {FLASH_OF_PROP}"
+"""empty when the trigger and both props are cleared (the display is clean again)."""
+FORGE_CLEANUP = (
+    f"{STOP_FORGE}; {CLEAR_ARRIVED}; {FORGE_CLEAR_PROPS}; {UNHIDE_STOCK};"
+    f" rm -f {FORGE_SH} {FORGE_OUT} {FORGE_ONE} {FORGE_SELFTEST_SRC} {FORGE_SELFTEST_DST}"
+    f" {PAYLOAD_ZIP} {PAYLOAD_APK}; true"
+)
+"""on the way out: unhide the stock app and remove our temp files (the stock script removes the
+root-only update.zip and /cache/.update_verified itself)."""
+
+
 def arm_command(marker: str) -> str:
     """Writes the arm marker to the log the watcher reads, then shows whether it saw it."""
     return f"log -p E -t {LOG_TAG} {marker}; cat {ARMED_LOG} 2>/dev/null"
@@ -571,6 +739,22 @@ def payload_manifest(official_raw: str | None, route: Route) -> str:
     manifest["version"] = route.stock_version or str(manifest.get("version") or "0.0.0")
     manifest["build_id"] = route.build_id_hint or route.incremental or str(manifest.get("build_id") or "")
     return json.dumps(manifest, separators=(",", ":"))
+
+
+def forge_manifest(route: Route) -> str:
+    """The manifest our payload zip carries on the new primary path, SPACE-FORMATTED on purpose.
+
+    the stock script runs 'echo $MANIFEST | jq' UNQUOTED, so compact json {"a":"b","c":"d"} triggers
+    mksh BRACE EXPANSION and corrupts it; the spaces after the commas disable that. name must be
+    WallDisplayV2 or the script refuses with UPDATE_INCOMPATIBLE. no firmware is needed here, so the
+    build id is the installed one like payload_manifest derives it.
+    """
+    manifest = {
+        "name": FW_NAME,
+        "build_id": route.build_id_hint or route.incremental or "",
+        "version": route.stock_version or "0.0.0",
+    }
+    return "{ " + ", ".join(f'"{k}": {json.dumps(v)}' for k, v in manifest.items()) + " }"
 
 
 def _adb_key_line(adb_public_key: str | None) -> str:
