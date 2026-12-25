@@ -134,7 +134,8 @@ async def async_revert(hass: HomeAssistant, options: RevertOptions, progress: Pr
         try:
             await _async_mqtt_cleanup(hass, options.host, progress)
         except BaseException:
-            await async_remove_firmware(hass, firmware.path)
+            if firmware is not None:
+                await async_remove_firmware(hass, firmware.path)
             raise
         await installer.async_restore_owner(
             route, allow_firmware_update=options.allow_firmware_update, firmware=firmware

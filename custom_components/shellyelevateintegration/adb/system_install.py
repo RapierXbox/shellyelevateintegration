@@ -59,6 +59,21 @@ STOCK_EXIT_TIMEOUT = 20
 PUSH_TIMEOUT = 600
 BOOT_AUTH_TIMEOUT = 60
 """after the reboot adbd may ask on the screen again to allow the key"""
+MALI_ROOT_TIMEOUT = 120
+"""how long the gpu page cache helper has to patch the cache and get the payload sourced as root."""
+
+MALI_HELPER_PATH = os.path.join(os.path.dirname(os.path.abspath(__file__)), system.MALI_HELPER_NAME)
+
+
+def mali_helper_available() -> bool:
+    """Whether the bundled se_mali_root helper is present (the gpu page cache root needs it)."""
+    return os.path.isfile(MALI_HELPER_PATH)
+
+
+def _mali_helper_bytes() -> bytes:
+    with open(MALI_HELPER_PATH, "rb") as handle:
+        return handle.read()
+
 
 Phase = Literal["idle", "pushing", "armed", "rooted"]
 
@@ -75,6 +90,7 @@ SAFE_FALLBACK = frozenset(
         "watcher_failed",
         "swap_missed",
         "forge_missed",
+        "mali_missed",
     }
 )
 
@@ -280,6 +296,8 @@ class SystemInstaller:
         self._phase: Phase = "idle"
         self._forging = False
         """the active delivery is the new forge, not the old watcher race (picks the right disarm)."""
+        self._mali_run = False
+        """the active delivery is the gpu page cache root (picks the right disarm and cleanup)."""
 
     def _step(self, step: str, status: str, **data: Any) -> None:
         if self._progress:
@@ -319,14 +337,17 @@ class SystemInstaller:
 
     async def async_prepare_restore(
         self, route: system.Route, *, allow_firmware_update: bool = False, firmware_version: str | None = None
-    ) -> Firmware:
+    ) -> Firmware | None:
         """Everything that can fail before the owner restore changes the display: route and firmware.
 
         The caller hands the firmware to async_restore_owner, or deletes it (async_remove_firmware).
+        None when the gpu page cache root is used, which needs no firmware at all.
         """
         ensure_idle(self.adb.host)
         if route.method != "gen2":
             raise _error("system_install_unavailable")
+        if route.mali and mali_helper_available():
+            return None
         info = await self._firmware_check(route, allow_firmware_update, firmware_version)
         return await self._firmware_download(info, route, allow_firmware_update)
 
@@ -334,12 +355,17 @@ class SystemInstaller:
         self, route: system.Route, *, allow_firmware_update: bool = False, firmware: Firmware | None = None
     ) -> None:
         """Give the device owner role back to the stock app (the revert needs it before an uninstall)."""
-        if firmware is None:
+        use_mali = route.mali and mali_helper_available()
+        if firmware is None and not use_mali:
             firmware = await self.async_prepare_restore(route, allow_firmware_update=allow_firmware_update)
         try:
             with _exclusive(self.adb.host):
-                manifest = system.payload_manifest(firmware.manifest, route)
-                payload_log = await self._race(system.build_payload(manifest, "restore"), firmware, apk=None)
+                if use_mali:
+                    payload_log = await self._mali("restore")
+                else:
+                    assert firmware is not None
+                    manifest = system.payload_manifest(firmware.manifest, route)
+                    payload_log = await self._race(system.build_payload(manifest, "restore"), firmware, apk=None)
                 if "restored" not in payload_log:
                     self._step(
                         "restore_owner", "failed", error="no stock copy was put back, the files were only unlocked"
@@ -348,7 +374,8 @@ class SystemInstaller:
                     self._step("restore_owner", "failed", error="the active admin record could not be removed")
                 await self._reboot()
         finally:
-            await async_remove_firmware(self.hass, firmware.path)
+            if firmware is not None:
+                await async_remove_firmware(self.hass, firmware.path)
         dump = await self.adb.async_shell(system.OWNER_CHECK, timeout=30)
         owner, admin = system.owner_status(dump)
         if owner:
@@ -463,8 +490,12 @@ class SystemInstaller:
             # releases before device owner support: the app still goes in as root, without the owner swap
             self._step("owner", "failed", error="this app version cannot be the device owner yet")
             device_owner = False
-        if route.forge and await self._probe_forge():
-            # the new primary path: a local-root forge that needs NO genuine signed firmware zip
+        if route.mali and mali_helper_available():
+            # the new primary path: the gpu page cache root, no firmware and no stock verifier race,
+            # and it works where the forge signature gate is patched for real (2.8.7)
+            payload_log = await self._mali("install", apk=apk, device_owner=device_owner)
+        elif route.forge and await self._probe_forge():
+            # a local-root forge that needs NO genuine signed firmware zip
             payload_log = await self._forge(route, apk, device_owner=device_owner)
         else:
             # fallback: the old watcher race, which still needs a genuine signed firmware zip
@@ -510,6 +541,105 @@ class SystemInstaller:
             else:
                 self._step("owner", "failed", error=f"Android reports owner={owner} admin={admin}")
         return SystemResult("gen2", device_owner=is_owner)
+
+    async def _mali(self, mode: system.PayloadMode, *, apk: bytes | None = None, device_owner: bool = False) -> str:
+        """GPU page cache root: push the helper and the payload, run it, let it finish. Never reboots.
+
+        the on-disk stock updater is never changed; the helper only swaps its first page in the cache
+        and restores it, and a reboot drops the patched page, so an interrupted run cannot brick it.
+        """
+        binary = await self.hass.async_add_executor_job(_mali_helper_bytes)
+        script = system.mali_root_script(mode, device_owner=device_owner, adb_key=self.adb.public_key)
+        self._phase = "idle"
+        self._mali_run = True
+        try:
+            task = asyncio.ensure_future(
+                self.adb.async_session(lambda d: self._mali_session(d, binary, script, apk), auth_timeout=30)
+            )
+            return await self._see_delivery(task)
+        finally:
+            self._mali_run = False
+
+    async def _mali_session(self, device: AdbDevice, binary: bytes, script: str, apk: bytes | None) -> str:
+        if await _sh(device, system.STOCK_SCRIPT_RUNNING):
+            # an earlier run of ours may still be rooting or installing as root
+            earlier = await _sh(device, system.READ_PAYLOAD)
+            if (system.PAYLOAD_ROOT in earlier and system.PAYLOAD_DONE not in earlier) or await _sh(
+                device, system.MALI_RUNNING
+            ):
+                raise _error("payload_running")
+            raise _error("stock_update_busy")
+        await _sh(device, system.STOP_MALI)
+        await _sh(device, system.MALI_CLEAN)
+
+        files: list[tuple[bytes, str, int]] = [
+            (binary, system.MALI_BIN, len(binary)),
+            (script.encode(), system.MALI_SCRIPT, 0),
+        ]
+        if apk is not None:
+            files.insert(0, (apk, system.PAYLOAD_APK, len(apk)))
+        total = sum(size for _, _, size in files)
+        self._step("push", "running", bytes=total, command=" ".join(f"push {path}" for _, path, _ in files))
+        self._phase = "pushing"
+        for data, path, _ in files:
+            await device.push(_stream(data), path, transport_timeout_s=120, read_timeout_s=PUSH_TIMEOUT)
+        self._step("push", "done")
+
+        # the helper patches the page cache and sets the update trigger itself, so from here the display
+        # needs cleanup (the trigger cleared; the patched page is dropped by the reboot either way).
+        self._step("swap", "running", command=system.mali_start_command(PAYLOAD_TIMEOUT))
+        await _sh(device, system.mali_start_command(PAYLOAD_TIMEOUT))
+        self._phase = "armed"
+        rooted: bool | None = bool(
+            await _poll(lambda: _contains(_sh(device, system.READ_PAYLOAD), system.PAYLOAD_ROOT), MALI_ROOT_TIMEOUT)
+        )
+        if not rooted:
+            rooted = await self._mali_disarm(device)
+        if rooted is None:
+            self._step("swap", "failed", error="lost the display while rooting")
+            raise _error("swap_unknown")
+        if not rooted:
+            self._phase = "idle"
+            self._step("swap", "failed", error=_tail(await _sh(device, system.READ_MALI_OUT)))
+            raise _error("mali_missed")
+        self._phase = "rooted"
+        self._step("swap", "done")
+
+        self._step("root_install", "running", command=system.READ_PAYLOAD)
+        payload_log = await _poll(
+            lambda: _contains(_sh(device, system.READ_PAYLOAD), system.PAYLOAD_DONE), PAYLOAD_TIMEOUT, interval=2
+        ) or await _sh(device, system.READ_PAYLOAD)
+        if system.PAYLOAD_DONE not in payload_log:
+            self._step("root_install", "failed", error=_tail(payload_log))
+            raise _error("payload_timeout")
+        self._step("root_install", "done", output=_tail(payload_log, 1500))
+        # the helper restores the page cache and exits on its own once the payload is done
+        await _poll(lambda: _empty(_sh(device, system.MALI_RUNNING)), STOCK_EXIT_TIMEOUT)
+        await _sh(device, system.MALI_CLEANUP)
+        self._phase = "idle"
+        return payload_log
+
+    async def _mali_disarm(self, device: AdbDevice) -> bool | None:
+        """True when the payload runs as root, False when the display is clean again, None when unknown.
+
+        the on-disk updater is never changed and a reboot drops the patched page, so a clean exit only
+        needs to stop the helper and clear the trigger it set.
+        """
+        try:
+            if system.PAYLOAD_ROOT in await _sh(device, system.READ_PAYLOAD):
+                return True
+            await _sh(device, system.STOP_MALI)
+            await _sh(device, system.MALI_CLEAR_TRIGGER)
+            busy = await _sh(device, system.STOCK_SCRIPT_RUNNING)
+        except Exception:  # adb_shell raises many exception types
+            _LOGGER.debug("Disarming the mali root on %s failed", self.adb.host, exc_info=True)
+            return None
+        if not busy:
+            self._phase = "idle"
+            with contextlib.suppress(Exception):
+                await _sh(device, system.MALI_CLEANUP)
+            return False
+        return None
 
     async def _race(self, payload: bytes, official: Firmware, *, apk: bytes | None) -> str:
         """Win the watcher race and let the payload run as root; returns its log. Never reboots."""
@@ -613,7 +743,12 @@ class SystemInstaller:
     async def _remove_pushed(self) -> None:
         """A run that failed while pushing: no hundreds of MB left in /data/local/tmp."""
 
-        cleanup = system.FORGE_CLEANUP if self._forging else system.CLEANUP
+        if self._mali_run:
+            cleanup = system.MALI_CLEANUP
+        elif self._forging:
+            cleanup = system.FORGE_CLEANUP
+        else:
+            cleanup = system.CLEANUP
 
         async def _run(device: AdbDevice) -> None:
             await _sh(device, cleanup)
@@ -864,7 +999,12 @@ class SystemInstaller:
         return None
 
     async def _disarm_in_new_session(self) -> bool | None:
-        disarm = self._forge_disarm if self._forging else self._disarm
+        if self._mali_run:
+            disarm = self._mali_disarm
+        elif self._forging:
+            disarm = self._forge_disarm
+        else:
+            disarm = self._disarm
         try:
             swapped = await self.adb.async_session(disarm, auth_timeout=10)
         except AdbError:

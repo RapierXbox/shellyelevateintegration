@@ -18,6 +18,7 @@ tools/install.py of the app.
 
 from __future__ import annotations
 
+import base64
 from dataclasses import dataclass
 import io
 import json
@@ -61,6 +62,10 @@ FLASH_IMG_RC = "/vendor/etc/init/hw/init.rk30board.rc"
 FLASH_IF_PROP = "vendor.flash_if_path"
 FLASH_OF_PROP = "vendor.flash_of_path"
 UPDATE_ARRIVED_PROP = "cloud.shelly.update_arrived"
+MALI_DEV = "/dev/mali0"
+"""the mali bifrost gpu char device the page cache root needs, readable and writable by the shell user."""
+MALI_HELPER_NAME = "se_mali_root"
+"""the stripped arm64 helper bundled next to this module (the same binary as tools/se_mali_root)."""
 OTA_UPDATE_ZIP = "/data/ota_package/update.zip"
 """system:cache 0770 so shell cannot write it: PRIMITIVE 1 (root dd) puts the payload zip there.
 the fixed path fits both the 2.8.x fixed SRC_ZIP script and the 2.6.0 realpath $1 script."""
@@ -92,6 +97,7 @@ ROUTE_CHECK = (
     f" echo priv_app=$(ls -d {PRIV_APP_DIR} 2>/dev/null);"
     f" echo owner=$(dumpsys device_policy 2>/dev/null | grep -A 3 'Device Owner' | grep -c '{{{APP_PACKAGE}/');"
     " echo selinux=$(getenforce 2>/dev/null);"
+    f" echo mali=$([ -c {MALI_DEV} ] && [ -r {MALI_DEV} ] && [ -w {MALI_DEV} ] && echo 1);"
     f" echo flash_img=$(ls {FLASH_IMG_SH} 2>/dev/null);"
     f" echo flash_img_if=$(grep -c {FLASH_IF_PROP} {FLASH_IMG_SH} 2>/dev/null);"
     f" echo flash_img_service=$(grep -c 'service flash_img' {FLASH_IMG_RC} 2>/dev/null);"
@@ -130,6 +136,8 @@ class Route:
     """getenforce is Permissive, so a denied shell setprop/ctl.start is logged but allowed."""
     flash_img: bool = False
     """the rockchip flash_img factory service is there (PRIMITIVE 1, a root dd driven from shell)."""
+    mali_dev: bool = False
+    """/dev/mali0 is there and the shell user can read and write it (the gpu page cache root needs it)."""
 
     @property
     def forge(self) -> bool:
@@ -139,6 +147,16 @@ class Route:
         tested yet, like the XL): see SystemInstaller._probe_forge.
         """
         return self.method == "gen2" and self.selinux_permissive and self.flash_img
+
+    @property
+    def mali(self) -> bool:
+        """The read-only preconditions for the gpu page cache root hold (the new primary gen2 path).
+
+        it needs no firmware zip and no stock verifier race and works where the forge signature gate is
+        patched for real (2.8.7). the helper binary being bundled is checked by the installer, and the
+        exploit is not probed because it cannot run without rooting, so this stays a read-only gate.
+        """
+        return self.method == "gen2" and self.selinux_permissive and self.gen2_script and self.mali_dev
 
     @property
     def other_home(self) -> bool:
@@ -168,8 +186,10 @@ class Route:
             "priv_app": self.priv_app,
             "device_owner": self.device_owner,
             "forge": self.forge,
+            "mali": self.mali,
             "selinux_permissive": self.selinux_permissive,
             "flash_img": self.flash_img,
+            "mali_dev": self.mali_dev,
         }
 
 
@@ -199,6 +219,7 @@ def parse_route(output: str) -> Route:
             and values.get("flash_img_if", "0") not in ("0", "")
             and values.get("flash_img_service", "0") not in ("0", "")
         ),
+        mali_dev=values.get("mali") == "1",
     )
 
 
@@ -831,3 +852,85 @@ def owner_status(dump: str) -> tuple[bool, bool]:
             if sub.strip().startswith(APP_PACKAGE + "/"):
                 admin = True
     return owner, admin
+
+
+# -------------------------------------------- gen2 primary: mali gpu page cache root (no firmware)
+#
+# The forge above gets root by forging the two signature gates of the stock updater. Newer firmware
+# (2.8.7) verifies the whole update signature for real, so that gate can no longer be forged (app
+# issue #136). This path never touches the stock updater's signature flow: it roots through a
+# Rockchip Mali Bifrost GPU driver bug (CVE-2022-22706 / CVE-2021-39793) with the same se_mali_root
+# helper as tools/install.py of the app repository.
+#
+# kbase_jd_user_buf_pin_pages takes FOLL_WRITE from KBASE_REG_GPU_WR only, so a user buffer imported
+# CPU_WR but not GPU_WR is pinned without FOLL_WRITE while its cpu mapping stays writable. Swapping
+# the source for a read-only file mapping before the lazy pin yields a writable mapping of that file's
+# page cache. The helper aims it at check_stargate_update.sh, replaces its first page with a tiny
+# launcher that runs our payload as root on the cloud.shelly.update_arrived trigger, then restores the
+# page. Nothing is written to /system on disk and a reboot drops the patched page, so an interrupted
+# run cannot brick the display.
+#
+# UNTESTED ON HARDWARE. Ported from tools/install.py, which is itself not yet hardware-verified.
+
+MALI_BIN = f"{TMP}/se_mali_root"
+MALI_SCRIPT = f"{TMP}/se_root.sh"
+MALI_RC = f"{TMP}/se_root.rc"
+MALI_OUT = f"{TMP}/se_root.log"
+MALI_HELPER_OUT = f"{TMP}/se_mali.out"
+
+MALI_RUNNING = "pgrep -f 'se_mali_root'"
+STOP_MALI = "pkill -f 'se_mali_root' 2>/dev/null; true"
+MALI_CLEAN = f"rm -f {MALI_RC} {MALI_OUT} {MALI_HELPER_OUT} {PAYLOAD_LOG}; true"
+READ_MALI_OUT = f"tail -c 400 {MALI_HELPER_OUT} 2>/dev/null"
+MALI_CLEAR_TRIGGER = f"setprop {UPDATE_ARRIVED_PROP} ''"
+MALI_CLEANUP = (
+    f"{STOP_MALI}; {MALI_CLEAR_TRIGGER};"
+    f" rm -f {MALI_BIN} {MALI_SCRIPT} {MALI_RC} {MALI_OUT} {MALI_HELPER_OUT} {PAYLOAD_APK}; true"
+)
+
+
+def mali_start_command(wait: int) -> str:
+    """Start the helper detached so it outlives the ADB shell (see START_WATCHER for why).
+
+    the helper patches the page cache, sets cloud.shelly.update_arrived itself so init runs the patched
+    check_stargate_update.sh as root, waits for the payload's rc file, then restores the page.
+    """
+    return (
+        f"chmod 755 {MALI_BIN}; chmod 644 {MALI_SCRIPT};"
+        f" setsid {MALI_BIN} -w {wait} -t {STOCK_UPDATE_SCRIPT} -p {MALI_SCRIPT} -l {MALI_OUT} -r {MALI_RC}"
+        f" >{MALI_HELPER_OUT} 2>&1 </dev/null & sleep 1"
+    )
+
+
+# the helper runs this payload as root. it is base64 packed so it is compact and quiet in logs; the
+# body is the same root payload as the forge/race (payload_script), only standalone and not an
+# updater-script sourced from a zip, so it carries no manifest and writes no VERSION line.
+NOTICE_HEADER = """#!/system/bin/sh
+# ShellyElevate root payload, base64 packed below. it lets the owner of this display install and run
+# their own software on hardware they own (right to repair).
+umask 022
+se_obf_bin="/data/local/tmp/.se_mali_obf_$$.b64"
+se_obf_sh="/data/local/tmp/.se_mali_obf_$$.sh"
+cat > "$se_obf_bin" <<'SE_OBFUSCATED_BLOB_END'
+"""
+
+NOTICE_FOOTER = """SE_OBFUSCATED_BLOB_END
+/system/bin/base64 -d "$se_obf_bin" > "$se_obf_sh"
+rm -f "$se_obf_bin"
+/system/bin/sh "$se_obf_sh"
+se_rc=$?
+rm -f "$se_obf_sh"
+exit $se_rc
+"""
+
+
+def obfuscated_script(script: str) -> str:
+    """Wrap the root payload in a base64 layer under a short header note (keeps logs quiet)."""
+    blob = base64.b64encode(script.encode("utf-8")).decode("ascii")
+    lines = "\n".join(blob[i : i + 76] for i in range(0, len(blob), 76))
+    return NOTICE_HEADER + lines + "\n" + NOTICE_FOOTER
+
+
+def mali_root_script(mode: PayloadMode, *, device_owner: bool = False, adb_key: str | None = None) -> str:
+    """The standalone root payload the mali helper runs as uid 0 (no manifest, so no VERSION line)."""
+    return obfuscated_script(payload_script("", mode, device_owner=device_owner, adb_key=adb_key))
