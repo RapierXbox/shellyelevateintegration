@@ -682,7 +682,16 @@
       "message": "Die Clips sind größer als 512 KB. Nimm kürzere Sätze."
     },
     "thinking_unsupported": {
-      "message": "Die App auf {device} ist zu alt für gesprochene Denkgeräusche. Aktualisiere sie zuerst."
+      "message": "Die App auf {device} ist zu alt für diesen Ton. Aktualisiere sie zuerst."
+    },
+    "thinking_expired": {
+      "message": "Die Clips sind weg, zum Beispiel nach einem Neustart. Erzeuge sie neu."
+    },
+    "thinking_no_file": {
+      "message": "Das Display hat keinen solchen Ton"
+    },
+    "thinking_preview_failed": {
+      "message": "Der Ton konnte nicht geladen werden: {error}"
     },
     "wake_word_list_failed": {
       "message": "Die Liste der Aktivierungswörter konnte nicht von GitHub abgerufen werden: {error}"

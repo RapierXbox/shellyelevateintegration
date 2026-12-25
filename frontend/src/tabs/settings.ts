@@ -1,11 +1,12 @@
 import { LitElement, type PropertyValues, type TemplateResult, css, html, nothing } from "lit";
-import { mdiCheckboxMultipleMarkedOutline, mdiCogs, mdiContentCopy, mdiContentSave, mdiDownload } from "@mdi/js";
+import { mdiCheckboxMultipleMarkedOutline, mdiCogs, mdiContentCopy, mdiContentSave, mdiDownload, mdiPlay, mdiStop } from "@mdi/js";
 import {
   type DeviceSummary,
   ElevateApi,
   type SettingDef,
   type Settings,
   type SettingsGetResult,
+  type SpeechKind,
   type WakeWordModel,
   deviceName,
   errorMessage,
@@ -45,6 +46,7 @@ import {
   same,
   settingRowStyles,
 } from "../setting-controls";
+import { SoundToggle } from "../sound";
 import { type GroupData, changesFor, groupLock, groupNote } from "../group";
 import type { KeyOption } from "../components/key-picker";
 import type { SeSpeechDialog } from "../components/speech-dialog";
@@ -58,6 +60,9 @@ const WAKE_MODEL_KEY = "voiceWakeModelName";
 const SPEECH_KEY = "voiceThinkingSpeechFile";
 const SOUND_KEY = "voiceThinkingSoundSource";
 const SOUND_FILE_KEY = "voiceThinkingSoundFile";
+const WAKE_SOUND_KEY = "voiceWakeSoundFile";
+/** the file behind a choice of `SOUND_KEY`; every other choice is a built-in sound */
+const SOUND_FILES: Record<string, string> = { file: SOUND_FILE_KEY, speech: SPEECH_KEY };
 /** what the display takes per wake word file */
 const MAX_WAKE_WORD_BYTES = 2 * 1024 * 1024;
 
@@ -208,12 +213,17 @@ export class SeSettingsTab extends LitElement {
     if (this._loadedFor) this._subscribe(this._loadedFor);
   }
 
+  /** the play buttons of the sound settings */
+  private _sound = new SoundToggle(() => this.requestUpdate());
+
   disconnectedCallback(): void {
     super.disconnectedCallback();
+    this._sound.stop();
     this._unsubscribe();
   }
 
   protected willUpdate(changed: PropertyValues<this>): void {
+    if (changed.has("entryId")) this._sound.stop();
     if ((changed.has("entryId") || changed.has("api")) && this.api && this.entryId && this.entryId !== this._loadedFor) {
       this._load();
     } else if (this.api && this._others.join() !== this._groupFor) {
@@ -674,6 +684,15 @@ export class SeSettingsTab extends LitElement {
       onValue: (v) => this._setValue(def.key, v),
       onText: (t) => this._setText(def, t),
     });
+    if (def.key === SOUND_KEY) {
+      const sound = String(value ?? "");
+      return html`${this._renderPlay(def.key, SOUND_FILES[sound] ? { key: SOUND_FILES[sound] } : { sound })} ${control}
+      ${sound === "speech"
+        ? nothing
+        : html`<ha-button appearance="plain" size="s" .disabled=${disabled} @click=${() => this._generate("thinking")}
+            >Generate set…</ha-button
+          >`}`;
+    }
     if (def.key !== WAKE_MODEL_KEY) return control;
     return html`${control}
       <ha-button appearance="plain" size="s" .disabled=${disabled} @click=${this._openWakeWords}>Download…</ha-button>
@@ -868,9 +887,17 @@ export class SeSettingsTab extends LitElement {
 
   /** A file setting: its name plus upload (to this or every display) and remove. */
   private _renderFile(def: SettingDef, name: string, disabled: boolean) {
-    return html`<span class="file-name">${name || "None"}</span>
+    const kind: SpeechKind | null = def.key === SPEECH_KEY ? "thinking" : def.key === WAKE_SOUND_KEY ? "wake" : null;
+    const playable = !!name && (kind !== null || !!def.accept?.startsWith("audio/"));
+    return html`${playable ? this._renderPlay(def.key, { key: def.key }) : nothing}
+      <span class="file-name">${name || "None"}</span>
+      ${kind
+        ? html`<ha-button appearance="plain" size="s" .disabled=${disabled} @click=${() => this._generate(kind)}
+            >${kind === "wake" ? "Generate…" : "Generate set…"}</ha-button
+          >`
+        : nothing}
       ${def.key === SPEECH_KEY
-        ? html`<ha-button appearance="plain" size="s" .disabled=${disabled} @click=${this._generateSpeech}>Generate…</ha-button>`
+        ? nothing
         : html`<ha-button appearance="plain" size="s" .disabled=${disabled} @click=${() => this._upload(def)}>Upload…</ha-button>`}
       ${name
         ? html`<ha-button appearance="plain" size="s" variant="danger" .disabled=${disabled} @click=${() => this._sendFile(def.key, this._targetIds, null)}
@@ -879,12 +906,27 @@ export class SeSettingsTab extends LitElement {
         : nothing}`;
   }
 
-  private _generateSpeech = (): void => {
-    this.renderRoot.querySelector<SeSpeechDialog>("sep-speech-dialog")?.show(this._targetIds);
-  };
+  /** Plays a sound of the display in the browser. */
+  private _renderPlay(id: string, source: { sound: string } | { key: string }) {
+    const playing = this._sound.playing === id;
+    return html`<ha-icon-button
+      .path=${playing ? mdiStop : mdiPlay}
+      .label=${playing ? "Stop" : "Play here"}
+      @click=${() =>
+        this._sound
+          .toggle(id, () => this.api.soundPreview(this.entryId, source))
+          .catch((err) => toastError(this, "", err))}
+    ></ha-icon-button>`;
+  }
+
+  private _generate(kind: SpeechKind): void {
+    this._sound.stop();
+    this.renderRoot.querySelector<SeSpeechDialog>("sep-speech-dialog")?.show(this._targetIds, kind);
+  }
 
   /** The new sound is in use now, so only the other unsaved changes are kept. */
-  private _soundChanged = (): Promise<void> => this._loadKeepingEdits(["voiceThinkingSound", SOUND_KEY]);
+  private _soundChanged = (e: CustomEvent<SpeechKind>): Promise<void> =>
+    this._loadKeepingEdits(e.detail === "wake" ? ["voiceWakeSoundEnabled"] : ["voiceThinkingSound", SOUND_KEY]);
 
   private async _upload(def: SettingDef): Promise<void> {
     const file = await pickUpload(this, def);

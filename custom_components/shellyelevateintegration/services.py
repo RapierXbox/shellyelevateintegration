@@ -28,6 +28,9 @@ from .settings.profiles import FileUpload, async_get_profile_manager
 
 _LOGGER = logging.getLogger(__name__)
 
+REMOVED_SOUNDS = frozenset({"arcade", "quest", "computer", "clock"})
+"""Built in thinking sounds the app no longer has (ThinkingSounds.java)."""
+
 if TYPE_CHECKING:
     # ha 2026.9+ aliases voluptuous to probatio at runtime
     import probatio as vol
@@ -175,6 +178,14 @@ async def async_profile_diff(
         and any(item.key == "voiceThinkingSoundSource" for item in schema or ())
     ):
         target["voiceThinkingSoundSource"] = "file"
+    # newer apps have fewer built in sounds and use the default for the removed ones
+    offered = next((item.options for item in schema or () if item.key == "voiceThinkingSoundSource"), None)
+    if (
+        offered
+        and target.get("voiceThinkingSoundSource") in REMOVED_SOUNDS
+        and target["voiceThinkingSoundSource"] not in [option["value"] for option in offered]
+    ):
+        target["voiceThinkingSoundSource"] = "bubbles"
     return schema_util.diff(device.settings, target)
 
 

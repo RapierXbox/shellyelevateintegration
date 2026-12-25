@@ -682,7 +682,16 @@
       "message": "The clips are larger than 512 KB. Use shorter phrases."
     },
     "thinking_unsupported": {
-      "message": "The app on {device} is too old for spoken thinking sounds. Update it first."
+      "message": "The app on {device} is too old for this sound. Update it first."
+    },
+    "thinking_expired": {
+      "message": "The clips are gone, for example after a restart. Generate them again."
+    },
+    "thinking_no_file": {
+      "message": "The display has no such sound"
+    },
+    "thinking_preview_failed": {
+      "message": "Could not load the sound: {error}"
     },
     "wake_word_list_failed": {
       "message": "Could not fetch the wake word list from GitHub: {error}"

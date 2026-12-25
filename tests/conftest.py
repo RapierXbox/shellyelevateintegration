@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from collections.abc import AsyncGenerator, Generator
+from pathlib import Path
 import time
 from typing import Any
 from unittest.mock import AsyncMock, MagicMock, PropertyMock, patch
@@ -71,6 +72,11 @@ RELEASES = [
         published="2026-06-09T09:00:00Z",
     ),
 ]
+
+
+def pytest_configure() -> None:
+    """Home Assistant's text-to-speech needs the config folder before the first test."""
+    (Path(__file__).parent / "testing_config").mkdir(exist_ok=True)
 
 
 @pytest.fixture(autouse=True)

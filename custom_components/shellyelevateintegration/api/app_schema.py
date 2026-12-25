@@ -134,6 +134,14 @@ APP_RULES: list[dict[str, Any]] = [
     _r("voiceWakeSensitivity", "int", 50, visible_if=[_VOICE, _WAKE]),
     _r("voiceWakeCooldownSec", "int", 5, visible_if=[_VOICE, _WAKE]),
     _r("voiceWakeSoundEnabled", "bool", True, visible_if=[_VOICE]),
+    _r(
+        "voiceWakeSoundFile",
+        "string",
+        "",
+        visible_if=[_VOICE, _eq("voiceWakeSoundEnabled", True)],
+        read_only=True,
+        accept="audio/*",
+    ),
     _r("voiceScoreBarEnabled", "bool", False, visible_if=[_VOICE, _WAKE]),
     _r("voiceWakeExperimentalModels", "bool", False, visible_if=[_VOICE, _WAKE]),
     _r("voiceThinkingSound", "bool", False, visible_if=[_VOICE]),
@@ -169,6 +177,7 @@ APP_RULES: list[dict[str, Any]] = [
         requires=[_cap("bluetooth")],
     ),
     _r("mediaEnabled", "bool", False),
+    _r("audioBoost", "int", 0),
     # advanced
     _r("integrationApiEnabled", "bool", True),
     _r("httpServer", "bool", True),

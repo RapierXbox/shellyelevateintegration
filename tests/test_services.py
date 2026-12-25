@@ -97,6 +97,19 @@ async def test_old_profile_selects_its_sound(
     assert [p["name"] for action, p in display.commands if action == "settings.file"] == ["hm.mp3"]
 
 
+async def test_removed_sound_in_a_profile(
+    hass: HomeAssistant, init_integration: MockConfigEntry, display: FakeDisplay
+) -> None:
+    """A sound the app no longer has counts as the default, so the profile matches after it was applied."""
+    item = next(item for item in display.schema if item["key"] == "voiceThinkingSoundSource")
+    item["options"] = [{"value": "bubbles", "label": "Bubbles"}, {"value": "sonar", "label": "Sonar"}]
+    init_integration.runtime_data._schema = None
+    manager = await async_get_profile_manager(hass)
+    await manager.async_save_profile("Old", {"voiceThinkingSoundSource": "arcade"}, profile_id="old")
+    await _call(hass, "apply_profile", {ATTR_DEVICE_ID: _device_id(hass, init_integration), "profile": "old"})
+    assert display.writes == []
+
+
 async def test_copy_settings(
     hass: HomeAssistant,
     init_integration: MockConfigEntry,

@@ -145,23 +145,33 @@ export interface SettingsGetResult {
   legacy?: boolean;
 }
 
-/** What the dialog for spoken thinking sounds starts with: the voice of the display and phrases per language. */
+/** What the dialog for generated sounds starts with: the voice of the display and phrases per language. */
 export interface SpeechDefaults {
   engine_id: string | null;
   language: string;
   voice: string | null;
   phrases: Record<string, string[]>;
+  wake_phrases: Record<string, string[]>;
   max_phrases: number;
 }
 
-export interface SpeechResult {
+/** Spoken phrases Home Assistant keeps until some of them are saved. */
+export interface SpeechSet {
+  set_id: string;
+  clips: { name: string; data_b64: string }[];
+  /** phrases the voice could not say */
+  failed: string[];
+}
+
+/** What generated clips are used for. */
+export type SpeechKind = "thinking" | "wake";
+
+export interface SpeechSaveResult {
   results: Record<string, CommandResult>;
   /** clips on the displays */
   count: number;
   /** clips left out because the file would be too large */
   skipped: number;
-  /** phrases the voice could not say */
-  failed: string[];
 }
 
 export interface SettingsSetResult {
@@ -554,19 +564,29 @@ export class ElevateApi {
     ).id;
   }
 
-  // spoken thinking sounds
+  // sounds of the voice assistant
   speechDefaults(entryId: string): Promise<SpeechDefaults> {
     return this.ws("thinking/defaults", { entry_id: entryId });
   }
 
   speechGenerate(params: {
-    entry_ids: string[];
     engine_id: string;
     language: string | null;
     voice: string | null;
     phrases: string[];
-  }): Promise<SpeechResult> {
+  }): Promise<SpeechSet> {
     return this.ws("thinking/generate", params);
+  }
+
+  /** Use clips of a generated set (their positions in it) on displays. */
+  speechSave(params: { entry_ids: string[]; kind: SpeechKind; set_id: string; clips: number[] }): Promise<SpeechSaveResult> {
+    return this.ws("thinking/save", params);
+  }
+
+  /** One sound of a display as base64: a built-in one by id or the file of a setting (a random clip of a set). */
+  async soundPreview(entryId: string, source: { sound: string } | { key: string }): Promise<string> {
+    const { clips } = await this.ws<{ clips: string[] }>("thinking/preview", { entry_id: entryId, ...source });
+    return clips[Math.floor(Math.random() * clips.length)];
   }
 
   /** Languages of a text-to-speech engine. */

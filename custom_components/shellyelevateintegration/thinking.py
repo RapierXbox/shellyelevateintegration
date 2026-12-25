@@ -1,22 +1,27 @@
-"""Spoken thinking sounds: short fillers like "ähmm" or "one second" from a Home Assistant voice.
+"""Sounds of the voice assistant: spoken fillers and wake sounds from a Home Assistant voice, and previews.
 
-The clips of one voice go to a display as a single zip through `settings.file`, so profiles carry
-them like any other file setting.
+Generated clips stay here until the user listened to them and saves some. A set of fillers like
+"ähmm" or "one second" goes to a display as a single zip and a wake sound as one mp3, both through
+`settings.file`, so profiles carry them like any other file setting.
 """
 
 from __future__ import annotations
 
 import asyncio
 import base64
+import binascii
 import hashlib
 import io
 import logging
 from typing import Any
+import uuid
 import zipfile
+import zlib
 
 from homeassistant.core import HomeAssistant
 from homeassistant.exceptions import HomeAssistantError
 
+from .api import ShellyElevateIntegrationCommandError, ShellyElevateIntegrationError
 from .const import DOMAIN
 from .device import ShellyElevateIntegrationDevice
 
@@ -24,14 +29,26 @@ _LOGGER = logging.getLogger(__name__)
 
 SPEECH_KEY = "voiceThinkingSpeechFile"
 SPEECH_SETTINGS = {"voiceThinkingSound": True, "voiceThinkingSoundSource": "speech"}
+WAKE_KEY = "voiceWakeSoundFile"
+WAKE_SETTINGS = {"voiceWakeSoundEnabled": True}
+
+KIND_THINKING = "thinking"
+KIND_WAKE = "wake"
+KINDS = (KIND_THINKING, KIND_WAKE)
 
 MAX_PHRASES = 30
 MAX_PHRASE_LENGTH = 120
 # what the app takes for one file
-MAX_ZIP_BYTES = 512 * 1024
+MAX_FILE_BYTES = 512 * 1024
+# what the app unpacks from a zip
+MAX_CLIPS = 40
+MAX_UNPACKED_BYTES = 8 * 1024 * 1024
 _PARALLEL = 3
 # one phrase; a voice that never answers must not block the dialog
 _SPEAK_TIMEOUT = 60
+# generated sets kept for saving; the oldest one goes first
+_DATA_SETS = f"{DOMAIN}_generated_sounds"
+_MAX_SETS = 4
 
 DEFAULT_LANGUAGE = "en"
 PHRASES: dict[str, list[str]] = {
@@ -77,6 +94,15 @@ PHRASES: dict[str, list[str]] = {
     "nl": ["Ehmmm...", "Hmmm...", "Eén seconde.", "Een momentje...", "Even kijken...", "Even denken...", "Nou..."],
 }
 
+WAKE_PHRASES: dict[str, list[str]] = {
+    "en": ["Yes?", "Hm?", "I'm listening.", "What's up?", "How can I help?"],
+    "de": ["Ja?", "Hm?", "Ich höre.", "Was gibt's?", "Wie kann ich helfen?"],
+    "fr": ["Oui ?", "Hm ?", "Je t'écoute."],
+    "es": ["¿Sí?", "¿Hm?", "Te escucho."],
+    "it": ["Sì?", "Hm?", "Ti ascolto."],
+    "nl": ["Ja?", "Hm?", "Ik luister."],
+}
+
 
 def _error(key: str, **placeholders: str) -> HomeAssistantError:
     return HomeAssistantError(translation_domain=DOMAIN, translation_key=key, translation_placeholders=placeholders)
@@ -104,6 +130,7 @@ def speech_defaults(hass: HomeAssistant, device: ShellyElevateIntegrationDevice)
         "language": language or hass.config.language,
         "voice": voice,
         "phrases": PHRASES,
+        "wake_phrases": WAKE_PHRASES,
         "max_phrases": MAX_PHRASES,
     }
 
@@ -128,7 +155,7 @@ def _pack(clips: list[bytes]) -> tuple[bytes, int]:
     with zipfile.ZipFile(out, "w", zipfile.ZIP_STORED) as archive:
         for clip in clips:
             # room for the headers of this entry and the directory at the end
-            if out.tell() + len(clip) + 200 * (count + 2) > MAX_ZIP_BYTES:
+            if out.tell() + len(clip) + 200 * (count + 2) > MAX_FILE_BYTES:
                 continue
             archive.writestr(f"{count:02d}.mp3", clip)
             count += 1
@@ -138,7 +165,7 @@ def _pack(clips: list[bytes]) -> tuple[bytes, int]:
 async def async_generate(
     hass: HomeAssistant, phrases: list[str], engine: str, language: str | None, voice: str | None
 ) -> dict[str, Any]:
-    """Speak every phrase; one the voice cannot say is left out and named in `failed`."""
+    """Speak every phrase and keep the clips for `async_save`; phrases the voice cannot say are in `failed`."""
     if "tts" not in hass.config.components:
         raise _error("thinking_no_tts")
     phrases = list(dict.fromkeys(p.strip() for p in phrases if p.strip()))
@@ -156,23 +183,98 @@ async def async_generate(
                 return err
 
     results = await asyncio.gather(*(speak(p) for p in phrases))
-    clips = [r for r in results if isinstance(r, bytes)]
+    spoken = [(p, r) for p, r in zip(phrases, results, strict=True) if isinstance(r, bytes)]
     failed = [p for p, r in zip(phrases, results, strict=True) if not isinstance(r, bytes)]
-    if not clips:
+    if not spoken:
         reason = next(r for r in results if isinstance(r, Exception))
         raise _error("thinking_tts_failed", error=str(reason) or type(reason).__name__)
+    sets: dict[str, dict[str, Any]] = hass.data.setdefault(_DATA_SETS, {})
+    set_id = uuid.uuid4().hex
+    sets[set_id] = {"language": language, "clips": [clip for _, clip in spoken]}
+    while len(sets) > _MAX_SETS:
+        del sets[next(iter(sets))]
+    return {
+        "set_id": set_id,
+        "clips": [{"name": phrase, "data_b64": base64.b64encode(clip).decode()} for phrase, clip in spoken],
+        "failed": failed,
+    }
+
+
+def build_file(hass: HomeAssistant, kind: str, set_id: str, chosen: list[int]) -> dict[str, Any]:
+    """The file for a display from the chosen clips of a generated set."""
+    generated = hass.data.get(_DATA_SETS, {}).get(set_id)
+    if generated is None:
+        raise _error("thinking_expired")
+    clips = [clip for index, clip in enumerate(generated["clips"]) if index in chosen]
+    if not clips:
+        raise _error("thinking_no_phrases")
+    language = generated["language"] or "voice"
+    # profiles compare files by name, so other clips need another one
+    digest = hashlib.sha256(b"".join(clips)).hexdigest()[:6]
+    if kind == KIND_WAKE:
+        if len(clips[0]) > MAX_FILE_BYTES:
+            raise _error("thinking_too_large")
+        return {"name": f"{language}_wake_{digest}.mp3", "data": clips[0], "count": 1, "skipped": 0}
     data, count = _pack(clips)
     if not count:
         raise _error("thinking_too_large")
-    # profiles compare files by name, so other clips need another one
-    name = f"{language or 'voice'}_{count}_clips_{hashlib.sha256(b''.join(clips)).hexdigest()[:6]}.zip"
-    return {"name": name, "data": data, "count": count, "skipped": len(clips) - count, "failed": failed}
+    return {
+        "name": f"{language}_{count}_clips_{digest}.zip",
+        "data": data,
+        "count": count,
+        "skipped": len(clips) - count,
+    }
 
 
-async def async_send(device: ShellyElevateIntegrationDevice, name: str, data: bytes) -> None:
-    """Store the clips on a display and use them as its thinking sound."""
+async def async_send(device: ShellyElevateIntegrationDevice, kind: str, name: str, data: bytes) -> None:
+    """Store the sound on a display and use it."""
+    key, settings = (WAKE_KEY, WAKE_SETTINGS) if kind == KIND_WAKE else (SPEECH_KEY, SPEECH_SETTINGS)
     schema = None if device.legacy else await device.async_get_schema()
-    if not any(item.key == SPEECH_KEY for item in schema or ()):
+    if not any(item.key == key for item in schema or ()):
         raise _error("thinking_unsupported", device=device.entry.title)
-    await device.async_command("settings.file", key=SPEECH_KEY, name=name, data_b64=base64.b64encode(data).decode())
-    await device.async_set_settings(SPEECH_SETTINGS)
+    await device.async_command("settings.file", key=key, name=name, data_b64=base64.b64encode(data).decode())
+    await device.async_set_settings(settings)
+
+
+def _unpack(data: bytes) -> list[bytes]:
+    """The clips of a zip as the display reads them."""
+    clips: list[bytes] = []
+    total = 0
+    with zipfile.ZipFile(io.BytesIO(data)) as archive:
+        for item in [i for i in archive.infolist() if not i.is_dir()][:MAX_CLIPS]:
+            total += item.file_size
+            if total > MAX_UNPACKED_BYTES:
+                break
+            clips.append(archive.read(item))
+    return clips
+
+
+async def async_preview(
+    hass: HomeAssistant, device: ShellyElevateIntegrationDevice, sound: str | None, key: str | None
+) -> list[str]:
+    """Base64 audio of a built in sound (`sound`) or of the file of a file setting (`key`) of the display."""
+    if device.legacy:
+        raise _error("thinking_unsupported", device=device.entry.title)
+    if key is not None:
+        result = await device.async_command("settings.file_read", key=key)
+    else:
+        try:
+            result = await device.client.command("sound.read", id=sound)
+        except ShellyElevateIntegrationCommandError as err:
+            if err.code != "unknown_action":
+                raise _error("thinking_preview_failed", error=str(err)) from err
+            raise _error("thinking_unsupported", device=device.entry.title) from err
+        except ShellyElevateIntegrationError as err:
+            raise _error("thinking_preview_failed", error=str(err)) from err
+    encoded = result.get("data_b64")
+    if not encoded:
+        raise _error("thinking_no_file")
+    if key != SPEECH_KEY:
+        return [encoded]
+    try:
+        clips = await hass.async_add_executor_job(_unpack, base64.b64decode(encoded))
+    except (binascii.Error, zipfile.BadZipFile, zlib.error, NotImplementedError, RuntimeError) as err:
+        raise _error("thinking_preview_failed", error=str(err)) from err
+    if not clips:
+        raise _error("thinking_no_file")
+    return [base64.b64encode(clip).decode() for clip in clips]

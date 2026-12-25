@@ -335,7 +335,7 @@ async def ws_wake_words_install(
     return {"id": await wake_words.async_install(hass, device, msg["source"], msg["path"])}
 
 
-# --------------------------------------------------------------------------- spoken thinking sounds
+# --------------------------------------------------------------------------- sounds of the voice assistant
 
 
 @_cmd({vol.Required("type"): f"{DOMAIN}/thinking/defaults", vol.Required("entry_id"): str})
@@ -349,7 +349,6 @@ async def ws_thinking_defaults(
 @_cmd(
     {
         vol.Required("type"): f"{DOMAIN}/thinking/generate",
-        vol.Required("entry_ids"): vol.All([str], vol.Length(min=1)),
         vol.Required("engine_id"): str,
         vol.Optional("language"): vol.Any(None, str),
         vol.Optional("voice"): vol.Any(None, str),
@@ -362,17 +361,46 @@ async def ws_thinking_defaults(
 async def ws_thinking_generate(
     hass: HomeAssistant, connection: ActiveConnection, msg: dict[str, Any]
 ) -> dict[str, Any]:
-    """Speak the phrases once and use them as the thinking sound of every given display."""
-    clips = await thinking.async_generate(
+    """Speak the phrases; the panel plays the clips and saves the ones the user keeps."""
+    return await thinking.async_generate(
         hass, msg["phrases"], msg["engine_id"], msg.get("language") or None, msg.get("voice") or None
     )
 
+
+@_cmd(
+    {
+        vol.Required("type"): f"{DOMAIN}/thinking/save",
+        vol.Required("entry_ids"): vol.All([str], vol.Length(min=1)),
+        vol.Required("kind"): vol.In(thinking.KINDS),
+        vol.Required("set_id"): str,
+        vol.Required("clips"): vol.All([int], vol.Length(min=1)),
+    }
+)
+async def ws_thinking_save(hass: HomeAssistant, connection: ActiveConnection, msg: dict[str, Any]) -> dict[str, Any]:
+    """Use generated clips as the thinking sound or the wake sound of every given display."""
+    kind = msg["kind"]
+    file = thinking.build_file(hass, kind, msg["set_id"], msg["clips"])
+
     async def send(device: ShellyElevateIntegrationDevice) -> dict[str, Any]:
-        await thinking.async_send(device, clips["name"], clips["data"])
+        await thinking.async_send(device, kind, file["name"], file["data"])
         return {"ok": True}
 
     sent = await _each(hass, msg["entry_ids"], send)
-    return {**sent, "count": clips["count"], "skipped": clips["skipped"], "failed": clips["failed"]}
+    return {**sent, "count": file["count"], "skipped": file["skipped"]}
+
+
+@_cmd(
+    {
+        vol.Required("type"): f"{DOMAIN}/thinking/preview",
+        vol.Required("entry_id"): str,
+        vol.Exclusive("sound", "source"): str,
+        vol.Exclusive("key", "source"): str,
+    }
+)
+async def ws_thinking_preview(hass: HomeAssistant, connection: ActiveConnection, msg: dict[str, Any]) -> dict[str, Any]:
+    """Audio of a sound of the display, for the play buttons of the panel."""
+    device = _device(hass, msg["entry_id"])
+    return {"clips": await thinking.async_preview(hass, device, msg.get("sound"), msg.get("key"))}
 
 
 # --------------------------------------------------------------------------- speakers
@@ -904,6 +932,8 @@ def async_setup_websocket(hass: HomeAssistant) -> None:
         ws_wake_words_install,
         ws_thinking_defaults,
         ws_thinking_generate,
+        ws_thinking_save,
+        ws_thinking_preview,
         ws_speakers_subscribe,
         ws_speakers_copy,
         ws_speakers_profiles,
