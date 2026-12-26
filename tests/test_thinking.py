@@ -113,14 +113,14 @@ async def test_save_only_the_chosen_clips(
 async def test_save_a_wake_sound(
     hass: HomeAssistant, display: FakeDisplay, init_integration: MockConfigEntry, ws, tts_loaded: None
 ) -> None:
-    """The picked clip is sent as it is and the wake sound is on."""
+    """The chosen clips go as a zip the display picks one from at random and the wake sound is on."""
     set_id = await _generated(hass, b"yes", b"hm")
     response = await ws("thinking/save", entry_ids=[init_integration.entry_id], kind="wake", set_id=set_id, clips=[1])
     assert response["result"]["results"][init_integration.entry_id] == {"ok": True}
     action, params = display.commands[-1]
     assert (action, params["key"]) == ("settings.file", thinking.WAKE_KEY)
-    assert re.fullmatch(r"voice_wake_[0-9a-f]{6}\.mp3", params["name"])
-    assert base64.b64decode(params["data_b64"]) == b"hm"
+    assert re.fullmatch(r"voice_1_wake_[0-9a-f]{6}\.zip", params["name"])
+    assert _clips(params["data_b64"]) == [b"hm"]
     assert display.writes[-1] == {"voiceWakeSoundEnabled": True}
 
 
@@ -172,12 +172,13 @@ async def test_preview(hass: HomeAssistant, display: FakeDisplay, init_integrati
     assert display.commands[-1] == ("sound.read", {"id": "sonar"})
 
     display.command_results["settings.file_read"] = {"name": "yes.mp3", "data_b64": "SUQz"}
-    assert (await ws("thinking/preview", entry_id=entry_id, key=thinking.WAKE_KEY))["result"] == {"clips": ["SUQz"]}
+    assert (await ws("thinking/preview", entry_id=entry_id, key=thinking.WAKE_FILE_KEY))["result"] == {"clips": ["SUQz"]}
 
     zipped = base64.b64encode(thinking._pack([b"a", b"b"])[0]).decode()
     display.command_results["settings.file_read"] = {"name": "set.zip", "data_b64": zipped}
-    result = (await ws("thinking/preview", entry_id=entry_id, key=thinking.SPEECH_KEY))["result"]
-    assert [base64.b64decode(clip) for clip in result["clips"]] == [b"a", b"b"]
+    for key in (thinking.SPEECH_KEY, thinking.WAKE_KEY):
+        result = (await ws("thinking/preview", entry_id=entry_id, key=key))["result"]
+        assert [base64.b64decode(clip) for clip in result["clips"]] == [b"a", b"b"]
 
 
 @pytest.mark.parametrize(
