@@ -1,8 +1,8 @@
 """Sounds of the voice assistant: spoken fillers and wake sounds from a Home Assistant voice, and previews.
 
 Generated clips stay here until the user listened to them and saves some. A set of fillers like
-"ähmm" or "one second" goes to a display as a single zip and a wake sound as one mp3, both through
-`settings.file`, so profiles carry them like any other file setting.
+"ähmm" or "one second" and a set of wake sounds like "yes?" both go to a display as a zip it picks
+from at random, through `settings.file`, so profiles carry them like any other file setting.
 """
 
 from __future__ import annotations
@@ -29,8 +29,10 @@ _LOGGER = logging.getLogger(__name__)
 
 SPEECH_KEY = "voiceThinkingSpeechFile"
 SPEECH_SETTINGS = {"voiceThinkingSound": True, "voiceThinkingSoundSource": "speech"}
-WAKE_KEY = "voiceWakeSoundFile"
+WAKE_KEY = "voiceWakeSoundSet"
 WAKE_SETTINGS = {"voiceWakeSoundEnabled": True}
+# the single wake sound an older app reads; still uploaded and previewed as a plain file
+WAKE_FILE_KEY = "voiceWakeSoundFile"
 
 KIND_THINKING = "thinking"
 KIND_WAKE = "wake"
@@ -201,7 +203,7 @@ async def async_generate(
 
 
 def build_file(hass: HomeAssistant, kind: str, set_id: str, chosen: list[int]) -> dict[str, Any]:
-    """The file for a display from the chosen clips of a generated set."""
+    """The file for a display from the chosen clips of a generated set: a zip it picks from at random."""
     generated = hass.data.get(_DATA_SETS, {}).get(set_id)
     if generated is None:
         raise _error("thinking_expired")
@@ -211,15 +213,12 @@ def build_file(hass: HomeAssistant, kind: str, set_id: str, chosen: list[int]) -
     language = generated["language"] or "voice"
     # profiles compare files by name, so other clips need another one
     digest = hashlib.sha256(b"".join(clips)).hexdigest()[:6]
-    if kind == KIND_WAKE:
-        if len(clips[0]) > MAX_FILE_BYTES:
-            raise _error("thinking_too_large")
-        return {"name": f"{language}_wake_{digest}.mp3", "data": clips[0], "count": 1, "skipped": 0}
     data, count = _pack(clips)
     if not count:
         raise _error("thinking_too_large")
+    label = "wake" if kind == KIND_WAKE else "clips"
     return {
-        "name": f"{language}_{count}_clips_{digest}.zip",
+        "name": f"{language}_{count}_{label}_{digest}.zip",
         "data": data,
         "count": count,
         "skipped": len(clips) - count,
@@ -269,7 +268,7 @@ async def async_preview(
     encoded = result.get("data_b64")
     if not encoded:
         raise _error("thinking_no_file")
-    if key != SPEECH_KEY:
+    if key not in (SPEECH_KEY, WAKE_KEY):
         return [encoded]
     try:
         clips = await hass.async_add_executor_job(_unpack, base64.b64decode(encoded))

@@ -60,7 +60,8 @@ const WAKE_MODEL_KEY = "voiceWakeModelName";
 const SPEECH_KEY = "voiceThinkingSpeechFile";
 const SOUND_KEY = "voiceThinkingSoundSource";
 const SOUND_FILE_KEY = "voiceThinkingSoundFile";
-const WAKE_SOUND_KEY = "voiceWakeSoundFile";
+/** the zip of generated wake sounds: the display plays one at random, like the spoken-fillers set */
+const WAKE_SET_KEY = "voiceWakeSoundSet";
 /** the file behind a choice of `SOUND_KEY`; every other choice is a built-in sound */
 const SOUND_FILES: Record<string, string> = { file: SOUND_FILE_KEY, speech: SPEECH_KEY };
 /** what the display takes per wake word file */
@@ -887,7 +888,7 @@ export class SeSettingsTab extends LitElement {
 
   /** A file setting: its name plus upload (to this or every display) and remove. */
   private _renderFile(def: SettingDef, name: string, disabled: boolean) {
-    const kind: SpeechKind | null = def.key === SPEECH_KEY ? "thinking" : def.key === WAKE_SOUND_KEY ? "wake" : null;
+    const kind: SpeechKind | null = def.key === SPEECH_KEY ? "thinking" : def.key === WAKE_SET_KEY ? "wake" : null;
     const playable = !!name && (kind !== null || !!def.accept?.startsWith("audio/"));
     return html`${playable ? this._renderPlay(def.key, { key: def.key }) : nothing}
       <span class="file-name">${name || "None"}</span>
