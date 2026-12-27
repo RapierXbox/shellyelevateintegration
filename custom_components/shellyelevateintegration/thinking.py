@@ -31,8 +31,6 @@ SPEECH_KEY = "voiceThinkingSpeechFile"
 SPEECH_SETTINGS = {"voiceThinkingSound": True, "voiceThinkingSoundSource": "speech"}
 WAKE_KEY = "voiceWakeSoundSet"
 WAKE_SETTINGS = {"voiceWakeSoundEnabled": True}
-# the single wake sound an older app reads; still uploaded and previewed as a plain file
-WAKE_FILE_KEY = "voiceWakeSoundFile"
 
 KIND_THINKING = "thinking"
 KIND_WAKE = "wake"
@@ -240,7 +238,10 @@ def _unpack(data: bytes) -> list[bytes]:
     clips: list[bytes] = []
     total = 0
     with zipfile.ZipFile(io.BytesIO(data)) as archive:
-        for item in [i for i in archive.infolist() if not i.is_dir()][:MAX_CLIPS]:
+        # skip folders and the hidden ._ files a macOS zip carries, as the display does
+        for item in [
+            i for i in archive.infolist() if not i.is_dir() and not i.filename.rsplit("/", 1)[-1].startswith(".")
+        ][:MAX_CLIPS]:
             total += item.file_size
             if total > MAX_UNPACKED_BYTES:
                 break
