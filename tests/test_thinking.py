@@ -25,6 +25,8 @@ from custom_components.shellyelevateintegration.const import DOMAIN
 from .common import FakeDisplay
 
 EMPTY_ZIP = base64.b64encode(thinking._pack([])[0]).decode()
+# the single wake sound an older app reads, previewed as a plain file
+WAKE_FILE_KEY = "voiceWakeSoundFile"
 
 
 @pytest.fixture
@@ -113,14 +115,14 @@ async def test_save_only_the_chosen_clips(
 async def test_save_a_wake_sound(
     hass: HomeAssistant, display: FakeDisplay, init_integration: MockConfigEntry, ws, tts_loaded: None
 ) -> None:
-    """The picked clip is sent as it is and the wake sound is on."""
+    """The chosen clips go as a zip the display picks one from at random and the wake sound is on."""
     set_id = await _generated(hass, b"yes", b"hm")
     response = await ws("thinking/save", entry_ids=[init_integration.entry_id], kind="wake", set_id=set_id, clips=[1])
     assert response["result"]["results"][init_integration.entry_id] == {"ok": True}
     action, params = display.commands[-1]
     assert (action, params["key"]) == ("settings.file", thinking.WAKE_KEY)
-    assert re.fullmatch(r"voice_wake_[0-9a-f]{6}\.mp3", params["name"])
-    assert base64.b64decode(params["data_b64"]) == b"hm"
+    assert re.fullmatch(r"voice_1_wake_[0-9a-f]{6}\.zip", params["name"])
+    assert _clips(params["data_b64"]) == [b"hm"]
     assert display.writes[-1] == {"voiceWakeSoundEnabled": True}
 
 
@@ -172,12 +174,13 @@ async def test_preview(hass: HomeAssistant, display: FakeDisplay, init_integrati
     assert display.commands[-1] == ("sound.read", {"id": "sonar"})
 
     display.command_results["settings.file_read"] = {"name": "yes.mp3", "data_b64": "SUQz"}
-    assert (await ws("thinking/preview", entry_id=entry_id, key=thinking.WAKE_KEY))["result"] == {"clips": ["SUQz"]}
+    assert (await ws("thinking/preview", entry_id=entry_id, key=WAKE_FILE_KEY))["result"] == {"clips": ["SUQz"]}
 
     zipped = base64.b64encode(thinking._pack([b"a", b"b"])[0]).decode()
     display.command_results["settings.file_read"] = {"name": "set.zip", "data_b64": zipped}
-    result = (await ws("thinking/preview", entry_id=entry_id, key=thinking.SPEECH_KEY))["result"]
-    assert [base64.b64decode(clip) for clip in result["clips"]] == [b"a", b"b"]
+    for key in (thinking.SPEECH_KEY, thinking.WAKE_KEY):
+        result = (await ws("thinking/preview", entry_id=entry_id, key=key))["result"]
+        assert [base64.b64decode(clip) for clip in result["clips"]] == [b"a", b"b"]
 
 
 @pytest.mark.parametrize(
@@ -225,6 +228,17 @@ def test_unpack_stops_at_the_limit() -> None:
     data, _ = thinking._pack([b"x" * 1000] * 3)
     with patch.object(thinking, "MAX_UNPACKED_BYTES", 2500):
         assert len(thinking._unpack(data)) == 2
+
+
+def test_unpack_skips_mac_and_hidden_junk() -> None:
+    """A zip from macOS keeps only the real clip, not .DS_Store or __MACOSX/._ files."""
+    buffer = io.BytesIO()
+    with zipfile.ZipFile(buffer, "w") as archive:
+        archive.writestr("00.mp3", b"real")
+        archive.writestr(".DS_Store", b"junk")
+        archive.writestr("__MACOSX/", b"")
+        archive.writestr("__MACOSX/._00.mp3", b"junk")
+    assert thinking._unpack(buffer.getvalue()) == [b"real"]
 
 
 @pytest.mark.parametrize(

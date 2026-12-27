@@ -35,7 +35,7 @@ const linesOf = (text: string | undefined): string[] => [
 ];
 
 /**
- * Generates a set of spoken thinking sounds ("ähmm", "one second") or a wake sound ("yes?") with a Home
+ * Generates a set of spoken thinking sounds ("ähmm", "one second") or of wake sounds ("yes?") with a Home
  * Assistant voice. The clips can be played before the chosen ones go to the displays. Call
  * `show(entryIds, kind)`; the first display sets the voice it starts with. Fires `generated`.
  */
@@ -181,7 +181,7 @@ export class SeSpeechDialog extends LitElement {
         voice: voice ?? null,
         phrases: linesOf(this._data.phrases),
       });
-      this._chosen = new Set(this._kind === "wake" ? [0] : set.clips.keys());
+      this._chosen = new Set(set.clips.keys());
       this._set = set;
     } catch (err) {
       this._error = errorMessage(err);
@@ -214,7 +214,7 @@ export class SeSpeechDialog extends LitElement {
         ...errors,
         ...(result.skipped ? [`${plural(result.skipped, "clip")} left out, the file would be too large`] : []),
       ];
-      const what = this._kind === "wake" ? "Wake sound" : plural(result.count, "clip");
+      const what = plural(result.count, this._kind === "wake" ? "wake sound" : "clip");
       const done = this._targets.length - errors.length;
       toast(this, `${what} on ${plural(done, "display")}`, details.length ? "warning" : "success", details);
       this._open = false;
@@ -233,7 +233,7 @@ export class SeSpeechDialog extends LitElement {
   };
 
   private _choose(index: number, on: boolean): void {
-    const chosen = new Set(this._kind === "wake" ? [] : this._chosen);
+    const chosen = new Set(this._chosen);
     if (on) chosen.add(index);
     else chosen.delete(index);
     this._chosen = chosen;
@@ -260,7 +260,7 @@ export class SeSpeechDialog extends LitElement {
     const many = this._targets.length > 1;
     return html`<p class="dialog-text">
         ${this._kind === "wake"
-          ? `${many ? "The displays say" : "The display says"} this when the wake word was heard and ${many ? "listen" : "listens"} after it. Listen to the phrases and pick one in the next step.`
+          ? `${many ? "The displays say" : "The display says"} one of these at random when the wake word was heard and ${many ? "listen" : "listens"} after it. Listen to the clips in the next step.`
           : `While ${many ? "the displays think, they say" : "the display thinks, it says"} one of these at random. Listen to the clips in the next step.`}
       </p>
       <ha-form
@@ -277,9 +277,8 @@ export class SeSpeechDialog extends LitElement {
   }
 
   private _renderClips(set: SpeechSet) {
-    const wake = this._kind === "wake";
     return html`<p class="dialog-text">
-        ${wake ? "Pick the sound to use. It replaces the one from before." : "Untick the clips that sound wrong. The set replaces the one from before."}
+        Untick the clips that sound wrong. The set replaces the one from before.
       </p>
       ${set.failed.length
         ? html`<ha-alert alert-type="warning">The voice could not say: ${set.failed.join(", ")}</ha-alert>`
@@ -290,7 +289,7 @@ export class SeSpeechDialog extends LitElement {
           return html`<div class="clip">
             <label>
               <input
-                type=${wake ? "radio" : "checkbox"}
+                type="checkbox"
                 name="clip"
                 .checked=${this._chosen.has(i)}
                 ?disabled=${this._busy}
@@ -316,7 +315,7 @@ export class SeSpeechDialog extends LitElement {
       <ha-dialog
         .open=${this._open}
         width="medium"
-        .headerTitle=${this._kind === "wake" ? "Generate a wake sound" : "Generate a set of thinking sounds"}
+        .headerTitle=${this._kind === "wake" ? "Generate a set of wake sounds" : "Generate a set of thinking sounds"}
         .preventScrimClose=${this._busy}
         @closed=${onDialogClosed(this._close)}
       >
