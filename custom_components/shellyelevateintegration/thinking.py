@@ -46,6 +46,12 @@ MAX_UNPACKED_BYTES = 8 * 1024 * 1024
 _PARALLEL = 3
 # one phrase; a voice that never answers must not block the dialog
 _SPEAK_TIMEOUT = 60
+_TRIM_TIMEOUT = 10
+# cuts the silence before and after the voice but keeps the pauses in between
+_TRIM_FILTER = (
+    "silenceremove=start_periods=1:start_threshold=-45dB:start_silence=0.02,areverse,"
+    "silenceremove=start_periods=1:start_threshold=-45dB:start_silence=0.03,areverse"
+)
 # generated sets kept for saving; the oldest one goes first
 _DATA_SETS = f"{DOMAIN}_generated_sounds"
 _MAX_SETS = 4
@@ -148,6 +154,36 @@ async def _speak(hass: HomeAssistant, phrase: str, engine: str, language: str | 
     return data
 
 
+async def _trim(hass: HomeAssistant, clip: bytes) -> bytes:
+    """The mp3 without the silence around the voice, or as it was when ffmpeg cannot do it."""
+    from homeassistant.components.ffmpeg import get_ffmpeg_manager
+
+    process = None
+    try:
+        process = await asyncio.create_subprocess_exec(
+            get_ffmpeg_manager(hass).binary,
+            *("-hide_banner", "-loglevel", "error", "-i", "pipe:0", "-af", _TRIM_FILTER),
+            # no headers in front, so the length of the file is the length of the sound
+            *("-b:a", "64k", "-write_xing", "0", "-id3v2_version", "0", "-f", "mp3", "pipe:1"),
+            stdin=asyncio.subprocess.PIPE,
+            stdout=asyncio.subprocess.PIPE,
+            stderr=asyncio.subprocess.PIPE,
+        )
+        async with asyncio.timeout(_TRIM_TIMEOUT):
+            trimmed, error = await process.communicate(clip)
+    except (OSError, TimeoutError, ValueError) as err:
+        _LOGGER.debug("Could not trim a wake sound: %s", err or type(err).__name__)
+        return clip
+    finally:
+        if process is not None and process.returncode is None:
+            process.kill()
+            await process.wait()
+    if process.returncode or not trimmed:
+        _LOGGER.debug("Could not trim a wake sound: %s", error.decode(errors="replace").strip() or "only silence")
+        return clip
+    return trimmed
+
+
 def _pack(clips: list[bytes]) -> tuple[bytes, int]:
     """Zip as many clips as the display takes; returns the zip and how many are in it."""
     out = io.BytesIO()
@@ -200,7 +236,7 @@ async def async_generate(
     }
 
 
-def build_file(hass: HomeAssistant, kind: str, set_id: str, chosen: list[int]) -> dict[str, Any]:
+async def async_build_file(hass: HomeAssistant, kind: str, set_id: str, chosen: list[int]) -> dict[str, Any]:
     """The file for a display from the chosen clips of a generated set: a zip it picks from at random."""
     generated = hass.data.get(_DATA_SETS, {}).get(set_id)
     if generated is None:
@@ -208,6 +244,9 @@ def build_file(hass: HomeAssistant, kind: str, set_id: str, chosen: list[int]) -
     clips = [clip for index, clip in enumerate(generated["clips"]) if index in chosen]
     if not clips:
         raise _error("thinking_no_phrases")
+    if kind == KIND_WAKE:
+        # the display mutes the microphone for the whole file, and voices end with a second of silence
+        clips = [await _trim(hass, clip) for clip in clips]
     language = generated["language"] or "voice"
     # profiles compare files by name, so other clips need another one
     digest = hashlib.sha256(b"".join(clips)).hexdigest()[:6]

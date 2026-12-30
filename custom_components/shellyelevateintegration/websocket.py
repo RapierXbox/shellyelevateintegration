@@ -379,7 +379,7 @@ async def ws_thinking_generate(
 async def ws_thinking_save(hass: HomeAssistant, connection: ActiveConnection, msg: dict[str, Any]) -> dict[str, Any]:
     """Use generated clips as the thinking sound or the wake sound of every given display."""
     kind = msg["kind"]
-    file = thinking.build_file(hass, kind, msg["set_id"], msg["clips"])
+    file = await thinking.async_build_file(hass, kind, msg["set_id"], msg["clips"])
 
     async def send(device: ShellyElevateIntegrationDevice) -> dict[str, Any]:
         await thinking.async_send(device, kind, file["name"], file["data"])
