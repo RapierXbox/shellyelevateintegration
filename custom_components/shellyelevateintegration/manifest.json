@@ -4,6 +4,7 @@
   "after_dependencies": [
     "assist_pipeline",
     "assist_satellite",
+    "ffmpeg",
     "frontend",
     "intent",
     "media_source",

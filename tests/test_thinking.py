@@ -4,9 +4,12 @@ from __future__ import annotations
 
 import base64
 import io
+import math
 import re
+import shutil
 from typing import Any
 from unittest.mock import AsyncMock, MagicMock, patch
+import wave
 import zipfile
 
 from homeassistant.core import HomeAssistant
@@ -126,12 +129,78 @@ async def test_save_a_wake_sound(
     assert display.writes[-1] == {"voiceWakeSoundEnabled": True}
 
 
+async def test_only_wake_sounds_are_trimmed(hass: HomeAssistant, tts_loaded: None) -> None:
+    """The display mutes the microphone while a wake sound plays, so it must not end with silence."""
+    set_id = await _generated(hass, b"a", b"b")
+    with patch.object(thinking, "_trim", AsyncMock(side_effect=lambda hass, clip: clip.upper())) as trim:
+        wake = await thinking.async_build_file(hass, "wake", set_id, [0, 1])
+        assert thinking._unpack(wake["data"]) == [b"A", b"B"]
+        trim.reset_mock()
+        fillers = await thinking.async_build_file(hass, "thinking", set_id, [0, 1])
+        assert thinking._unpack(fillers["data"]) == [b"a", b"b"]
+        trim.assert_not_called()
+
+
+def _process(returncode: int | None, output: bytes = b"") -> MagicMock:
+    """A finished ffmpeg, or one that hangs without a return code."""
+    process = MagicMock(returncode=returncode, wait=AsyncMock())
+    process.communicate = AsyncMock(
+        return_value=(output, b""), side_effect=None if returncode is not None else TimeoutError
+    )
+    return process
+
+
+@pytest.mark.parametrize(
+    ("process", "result"),
+    [
+        (_process(0, b"short"), b"short"),
+        (_process(0), b"clip"),
+        (_process(1, b"half"), b"clip"),
+        (_process(None), b"clip"),
+        (FileNotFoundError("no ffmpeg"), b"clip"),
+    ],
+    ids=["trimmed", "only silence", "failed", "timeout", "no ffmpeg"],
+)
+async def test_trim_keeps_the_clip_when_it_fails(hass: HomeAssistant, process: Any, result: bytes) -> None:
+    """A wake sound with silence is better than none."""
+    with (
+        patch("homeassistant.components.ffmpeg.get_ffmpeg_manager", return_value=MagicMock(binary="ffmpeg")),
+        patch("asyncio.create_subprocess_exec", AsyncMock(side_effect=[process])),
+    ):
+        assert await thinking._trim(hass, b"clip") == result
+    if isinstance(process, MagicMock):
+        assert process.kill.called is (process.returncode is None)
+
+
+@pytest.mark.skipif(shutil.which("ffmpeg") is None, reason="needs ffmpeg")
+async def test_trim_cuts_only_the_silence_around_the_voice(hass: HomeAssistant) -> None:
+    """Half a second of silence, a tone with a pause in it and a second of silence."""
+    rate = 22050
+
+    def tone(seconds: float, level: int) -> bytes:
+        samples = (int(level * math.sin(2 * math.pi * 440 * i / rate)) for i in range(int(rate * seconds)))
+        return b"".join(sample.to_bytes(2, "little", signed=True) for sample in samples)
+
+    buffer = io.BytesIO()
+    with wave.open(buffer, "wb") as file:
+        file.setnchannels(1)
+        file.setsampwidth(2)
+        file.setframerate(rate)
+        file.writeframes(tone(0.5, 0) + tone(0.3, 9000) + tone(0.4, 0) + tone(0.3, 9000) + tone(1, 0))
+    with patch(
+        "homeassistant.components.ffmpeg.get_ffmpeg_manager", return_value=MagicMock(binary=shutil.which("ffmpeg"))
+    ):
+        trimmed = await thinking._trim(hass, buffer.getvalue())
+    # 64 kbit/s: 1 s of sound and at most 0.15 s of kept silence and mp3 padding
+    assert 1.0 <= len(trimmed) / 8000 <= 1.15
+
+
 @pytest.mark.parametrize("kind", ["thinking", "wake"])
 async def test_save_too_large(hass: HomeAssistant, tts_loaded: None, kind: str) -> None:
     """A clip larger than what the display takes is refused."""
     set_id = await _generated(hass, b"x" * (thinking.MAX_FILE_BYTES + 1))
     with pytest.raises(HomeAssistantError) as err:
-        thinking.build_file(hass, kind, set_id, [0])
+        await thinking.async_build_file(hass, kind, set_id, [0])
     assert err.value.translation_key == "thinking_too_large"
 
 
@@ -140,10 +209,10 @@ async def test_save_needs_a_kept_set(hass: HomeAssistant, tts_loaded: None) -> N
     first = await _generated(hass, b"x")
     last = [await _generated(hass, b"x") for _ in range(thinking._MAX_SETS)][-1]
     with pytest.raises(HomeAssistantError) as err:
-        thinking.build_file(hass, "thinking", first, [0])
+        await thinking.async_build_file(hass, "thinking", first, [0])
     assert err.value.translation_key == "thinking_expired"
     with pytest.raises(HomeAssistantError) as err:
-        thinking.build_file(hass, "thinking", last, [7])
+        await thinking.async_build_file(hass, "thinking", last, [7])
     assert err.value.translation_key == "thinking_no_phrases"
 
 
